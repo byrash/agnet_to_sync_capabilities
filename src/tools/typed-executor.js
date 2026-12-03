@@ -1,5 +1,6 @@
-import { readFileSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { validateToolCall } from '../policy/kernel.js';
 
 export const TOOL_SCHEMAS = {
@@ -20,17 +21,92 @@ export class ToolRejected extends Error {
   }
 }
 
+function run(argv, { cwd, input, timeoutMs = 60_000, env } = {}) {
+  const result = spawnSync(argv[0], argv.slice(1), {
+    cwd, input, encoding: 'utf8', shell: false, timeout: timeoutMs,
+    env: env ?? { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: cwd ?? '/tmp', CI: '1' },
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${argv.join(' ')} failed: ${(result.stderr ?? '').trim().slice(0, 2000)}`);
+  return result.stdout;
+}
+
 export function executeTool(call, ctx = {}) {
-  const verdict = validateToolCall(call, ctx);
+  const args = { ...call.args };
+  if (ctx.capability && args.capability === undefined) args.capability = ctx.capability;
+  const verdict = validateToolCall({ ...call, args }, ctx);
   if (!verdict.ok) throw new ToolRejected(verdict.reasons);
+  const roots = ctx.roots ?? { work: '/work', seed: '/seed', artifacts: '/artifacts/out' };
+  const work = resolve(roots.work);
+  const timeoutMs = ctx.timeoutMs ?? 60_000;
 
   switch (call.tool) {
+    case 'clone_seed': {
+      mkdirSync(work, { recursive: true });
+      const seed = resolve(roots.seed, args.seed);
+      run(['git', 'clone', '--no-local', seed, work], { cwd: resolve(roots.seed), timeoutMs });
+      if (args.base_ref) {
+        if (!/^refs\/heads\/[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(args.base_ref)) throw new Error('invalid base ref');
+        const short = args.base_ref.replace(/^refs\/heads\//, '');
+        const candidates = [args.base_ref, `refs/remotes/origin/${short}`];
+        const found = candidates.find((ref) => spawnSync('git', ['rev-parse', '--verify', '--quiet', ref], {
+          cwd: work, encoding: 'utf8',
+        }).status === 0);
+        if (!found) throw new Error(`base ref not found in seed: ${args.base_ref}`);
+        run(['git', 'checkout', '-B', 'calm-sync-work', found], { cwd: work, timeoutMs });
+      }
+      return { work, baseRef: args.base_ref ?? null };
+    }
     case 'read_file': {
-      const target = resolve(ctx.roots?.work ?? '/work', call.args.path);
+      const target = resolve(work, args.path);
       if (statSync(target).size > (ctx.maxFileBytes ?? 1_000_000)) throw new Error('file exceeds size limit');
       return readFileSync(target, 'utf8');
     }
+    case 'search': {
+      const target = resolve(work, args.path ?? '.');
+      const rgArgs = ['-n', '--max-count', '200'];
+      if (args.glob) rgArgs.push('-g', String(args.glob));
+      rgArgs.push(String(args.query), target);
+      const result = spawnSync('rg', rgArgs, { encoding: 'utf8', shell: false, timeout: timeoutMs, cwd: work });
+      if (result.error) throw result.error;
+      if (result.status > 1) throw new Error(`search failed: ${result.stderr?.trim()}`);
+      return result.stdout;
+    }
+    case 'apply_patch': {
+      const patch = resolve(roots.seed, args.patchRef ?? args.patch_ref);
+      const input = readFileSync(patch, 'utf8');
+      const extra = args.threeWay ? ['--3way'] : [];
+      run(['git', 'apply', ...extra, '-'], { cwd: work, input, timeoutMs });
+      return { applied: true, changedPaths: args.changedPaths ?? [] };
+    }
+    case 'run_verification': {
+      return {
+        results: (args.commands ?? []).map((command) => {
+          const started = Date.now();
+          const output = run(String(command).split(/\s+/), { cwd: work, timeoutMs });
+          return { command, ok: true, ms: Date.now() - started, output: output.slice(0, 20_000) };
+        }),
+      };
+    }
+    case 'post_evidence': {
+      const out = resolve(roots.artifacts, args.out ?? `${args.capability}/evidence.json`);
+      mkdirSync(dirname(out), { recursive: true });
+      const record = {
+        capability: args.capability, diffRef: args.diff_ref, logRef: args.log_ref,
+        at: new Date().toISOString(),
+      };
+      writeFileSync(out, `${JSON.stringify(record, null, 2)}\n`);
+      if (typeof ctx.postEvidence === 'function') ctx.postEvidence(args.capability, record);
+      return { out, record };
+    }
+    case 'bundle_commit': {
+      const out = resolve(roots.artifacts, args.out);
+      mkdirSync(dirname(out), { recursive: true });
+      run(['git', 'bundle', 'create', out, args.ref], { cwd: work, timeoutMs });
+      run(['git', 'bundle', 'verify', out], { cwd: work, timeoutMs });
+      return { out };
+    }
     default:
-      throw new Error(`tool ${call.tool} is allowed but its handler is a phase-4 seam`);
+      throw new Error(`tool ${call.tool} has no executor handler`);
   }
 }

@@ -3,7 +3,7 @@ import { StateStore } from './store.js';
 
 const port = Number(process.env.PORT ?? 8080);
 const tokens = { admin: process.env.ADMIN_TOKEN ?? '', executor: process.env.EXECUTOR_TOKEN ?? '' };
-const store = new StateStore(process.env.STATE_FILE ?? '/state/state.json');
+const store = new StateStore(process.env.STATE_FILE ?? '/state/state.sqlite');
 
 function send(response, status, body) {
   response.writeHead(status, { 'content-type': 'application/json' });

@@ -1,0 +1,23 @@
+@import 'tailwindcss';
+
+:root { color-scheme: dark; }
+body { margin: 0; background: #0b1120; color: #e2e8f0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+a { color: #7dd3fc; }
+.card { background: #111827; border: 1px solid #1f2937; border-radius: 12px; padding: 16px; }
+.btn { background: #1d4ed8; color: white; border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer; border: 0; }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-secondary { background: #334155; }
+.btn-danger { background: #991b1b; }
+.input, .textarea { width: 100%; background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 6px 8px; color: #e2e8f0; font-size: 13px; }
+.textarea { min-height: 120px; font-family: ui-monospace, monospace; }
+.badge { display: inline-block; border-radius: 999px; padding: 2px 8px; font-size: 11px; font-weight: 600; background: #1e293b; color: #cbd5e1; }
+.badge-good { background: #064e3b; color: #a7f3d0; }
+.badge-warn { background: #78350f; color: #fde68a; }
+.badge-bad { background: #7f1d1d; color: #fecaca; }
+.mono { font-family: ui-monospace, monospace; font-size: 12px; }
+.muted { color: #94a3b8; }
+.tab { padding: 8px 12px; border-radius: 8px; cursor: pointer; color: #94a3b8; }
+.tab-active { background: #1e293b; color: #e2e8f0; }
+.error { color: #fca5a5; background: #450a0a; border-radius: 8px; padding: 8px; }
+.grid { display: grid; gap: 12px; }
+pre { overflow: auto; background: #0f172a; border-radius: 8px; padding: 12px; font-size: 12px; max-height: 420px; }

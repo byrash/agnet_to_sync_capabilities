@@ -3,11 +3,28 @@
   "version": "0.1.0-skeleton",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=26" },
+  "engines": {
+    "node": ">=26"
+  },
   "scripts": {
     "test": "node --test",
     "check": "node src/cli.js validate-config",
+    "api": "node src/api/server.js",
+    "ui:dev": "vite",
+    "ui:build": "vite build",
+    "start": "npm run ui:build && npm run api",
     "spike:bundle": "node spikes/bundle-seed.mjs",
     "spike:dind": "node spikes/dind.mjs"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-react": "^6.3.1",
+    "@xyflow/react": "^13.0.3",
+    "hono": "^4.13.23",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.1"
   }
 }

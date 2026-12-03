@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const ENV_REF = /\$\{([A-Z0-9_]+)\}/g;
@@ -66,4 +66,10 @@ export function repoPath(profile, key, baseDir = process.cwd()) {
 
 export function selfSync(profile, baseDir = process.cwd()) {
   return repoPath(profile, 'oss_path', baseDir) === repoPath(profile, 'private_path', baseDir);
+}
+
+// The UI edits a working copy under .state; the checked-in example stays untouched.
+export function activeProfilePath(root = process.cwd()) {
+  const working = resolve(root, '.state/profile.json');
+  return existsSync(working) ? working : resolve(root, 'config/profile.example.json');
 }
