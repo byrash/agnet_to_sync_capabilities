@@ -1,0 +1,4 @@
+{
+  "comment": "Seed from git log/patch-id against OSS, review once, then refresh each run. Empty in the dev fixture because private and OSS are the same repo.",
+  "capabilities": []
+}

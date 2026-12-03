@@ -1,0 +1,13 @@
+{
+  "name": "calm-sync-factory",
+  "version": "0.1.0-skeleton",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=26" },
+  "scripts": {
+    "test": "node --test",
+    "check": "node src/cli.js validate-config",
+    "spike:bundle": "node spikes/bundle-seed.mjs",
+    "spike:dind": "node spikes/dind.mjs"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "evidence-summarizer",
+  "modelRef": "default",
+  "tools": [],
+  "promptFile": "evidence-summarizer.md",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "summary": { "type": "string" },
+      "intent": { "type": "string" },
+      "files": { "type": "array", "items": { "type": "string" } },
+      "confidence": { "type": "string", "enum": ["low", "medium", "high"] }
+    },
+    "required": ["summary", "intent", "files"],
+    "additionalProperties": false
+  }
+}

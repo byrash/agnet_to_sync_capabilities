@@ -1,0 +1,26 @@
+{
+  "id": "discovery-reviewer",
+  "modelRef": "default",
+  "tools": [],
+  "promptFile": "discovery-reviewer.md",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "verdict": { "type": "string", "enum": ["complete", "incomplete"] },
+      "findings": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "severity": { "type": "string", "enum": ["blocker", "major", "minor"] },
+            "message": { "type": "string" }
+          },
+          "required": ["severity", "message"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": ["verdict", "findings"],
+    "additionalProperties": false
+  }
+}

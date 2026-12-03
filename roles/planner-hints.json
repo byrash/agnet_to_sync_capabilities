@@ -1,0 +1,15 @@
+{
+  "id": "planner-hints",
+  "modelRef": "default",
+  "tools": [],
+  "promptFile": "planner-hints.md",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "hints": { "type": "array", "items": { "type": "string" } },
+      "manualPortSuggested": { "type": "boolean" }
+    },
+    "required": ["hints", "manualPortSuggested"],
+    "additionalProperties": false
+  }
+}

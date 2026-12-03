@@ -1,0 +1,78 @@
+{
+  "id": "finos-architecture-as-code",
+  "profileVersion": 1,
+  "oss_path": "../architecture-as-code",
+  "private_path": "../architecture-as-code",
+  "private_remote": "https://github.com/finos/architecture-as-code.git",
+  "default_branch": "main",
+  "discovery_ref": "HEAD",
+  "last_shared_oss_sha": "",
+  "cursor": "",
+  "private_capabilities": "config/private-capabilities.example.json",
+  "projects": {
+    "cli": { "workspace": "cli", "deps": ["calm-models", "shared"] },
+    "calm-hub": { "mavenModule": "calm-hub", "deps": ["calm-models"] },
+    "calm-hub-ui": { "workspace": "calm-hub-ui", "deps": ["calm-models"] }
+  },
+  "verification": {
+    "npm": "npm run build && npm test --workspace <workspace> -- --coverage && npm run lint",
+    "java": "../mvnw -P integration verify",
+    "hostCommands": ["git diff --check"]
+  },
+  "protected_paths": [
+    "**/security-insights.yml",
+    ".github/workflows/**",
+    ".github/actions/**",
+    "brand/**",
+    "CODEOWNERS",
+    "renovate.json",
+    ".npmrc",
+    ".mvn/**",
+    "scripts/**"
+  ],
+  "ignore_rules": {
+    "calm-hub": ["calm-hub-extensions/c4/**", "calm-hub-extensions/ea-layers/**"]
+  },
+  "generated_paths": ["dist/**", "package-lock.json"],
+  "version_sources": ["npm", "maven", "github-releases"],
+  "commit_signing": "none",
+  "signing_key_ref": "${CALM_SYNC_SIGNING_KEY_REF}",
+  "pr": {
+    "branch_prefix": "calm-sync/",
+    "label": "calm-sync",
+    "template": ".github/pull_request_template.md"
+  },
+  "llm": {
+    "protocol": "openai-chat",
+    "gateway": "${CALM_SYNC_GATEWAY_URL}",
+    "headers": {
+      "authorization": "${CALM_SYNC_GATEWAY_AUTH}"
+    },
+    "model": "REPLACE_WITH_GATEWAY_MODEL_ID",
+    "timeoutMs": 60000,
+    "maxRetries": 3,
+    "maxOutputTokens": 4096,
+    "temperature": 0
+  },
+  "data_governance": {
+    "provider": "bedrock-via-gateway",
+    "region": "REPLACE_WITH_REGION",
+    "retention_days": 30,
+    "capture_prompts": false
+  },
+  "dind": {
+    "enabled": true,
+    "image": "docker:dind-rootless",
+    "artifacts_volume": "calm-sync-artifacts"
+  },
+  "limits": {
+    "parallelBuilders": 4,
+    "perCapabilityTimeoutMs": 1800000,
+    "runBudgetTokens": 2000000,
+    "maxCapabilitiesPerRun": 3
+  },
+  "state": {
+    "root": ".state",
+    "artifacts": ".state/artifacts"
+  }
+}

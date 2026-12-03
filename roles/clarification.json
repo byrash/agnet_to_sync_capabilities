@@ -1,0 +1,16 @@
+{
+  "id": "clarification",
+  "modelRef": "default",
+  "tools": [],
+  "promptFile": "clarification.md",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "answer": { "type": "string" },
+      "assumptions": { "type": "array", "items": { "type": "string" } },
+      "needsHuman": { "type": "boolean" }
+    },
+    "required": ["answer", "needsHuman"],
+    "additionalProperties": false
+  }
+}

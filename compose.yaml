@@ -1,0 +1,45 @@
+services:
+  state-service:
+    image: node:26-alpine
+    working_dir: /app
+    command: ["node", "/app/src/state/server.js"]
+    volumes:
+      - ./src:/app/src:ro
+      - state-data:/state
+    environment:
+      PORT: "8080"
+      STATE_FILE: /state/state.json
+      ADMIN_TOKEN: ${CALM_SYNC_STATE_ADMIN_TOKEN:-dev-only-change-me}
+      EXECUTOR_TOKEN: ${CALM_SYNC_EXECUTOR_TOKEN:-dev-only-change-me}
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks: [factory-net]
+
+  policy-kernel:
+    image: node:26-alpine
+    working_dir: /app
+    command: ["node", "/app/src/policy/server.js"]
+    volumes:
+      - ./src:/app/src:ro
+    environment:
+      PORT: "8081"
+      CONTROL_TOKEN: ${CALM_SYNC_CONTROL_TOKEN:-dev-only-change-me}
+    ports:
+      - "127.0.0.1:8081:8081"
+    networks: [factory-net]
+
+  dind-sidecar:
+    image: docker:dind-rootless
+    command: ["--host", "tcp://0.0.0.0:2376"]
+    privileged: true
+    volumes:
+      - artifacts:/artifacts:ro
+    networks: [factory-net]
+
+volumes:
+  state-data:
+  artifacts:
+
+networks:
+  factory-net:
+    driver: bridge

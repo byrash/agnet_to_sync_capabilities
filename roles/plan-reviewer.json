@@ -1,0 +1,26 @@
+{
+  "id": "plan-reviewer",
+  "modelRef": "default",
+  "tools": [],
+  "promptFile": "plan-reviewer.md",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "verdict": { "type": "string", "enum": ["approve", "reject"] },
+      "findings": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "severity": { "type": "string", "enum": ["blocker", "major", "minor"] },
+            "message": { "type": "string" }
+          },
+          "required": ["severity", "message"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": ["verdict", "findings"],
+    "additionalProperties": false
+  }
+}
