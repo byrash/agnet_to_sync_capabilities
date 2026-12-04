@@ -13,7 +13,9 @@ test('tool calls are confined to the declared roots', () => {
   assert.equal(validateToolCall({ tool: 'read_file', args: { path: 'src/a.ts' } }, ctx).ok, true);
   assert.equal(validateToolCall({ tool: 'read_file', args: { path: '../private/a.ts' } }, ctx).ok, false);
   assert.equal(validateToolCall({ tool: 'clone_seed', args: { seed: '/seed/cap.bundle', work: '/work' } }, ctx).ok, true);
-  assert.equal(validateToolCall({ tool: 'bundle_commit', args: { out: '/artifacts/out/cap/commit.bundle' } }, ctx).ok, true);
+  assert.equal(validateToolCall({ tool: 'bundle_commit', args: {
+    ref: 'refs/heads/calm-sync/cap-abc12345', out: '/artifacts/out/cap/commit.bundle',
+  } }, ctx).ok, true);
 });
 
 test('unknown tools, commands and cross-capability evidence are rejected', () => {
@@ -39,9 +41,7 @@ test('branch names are argv-safe', () => {
 });
 
 test('docker adapter never mounts the host socket', () => {
-  const profile = { dind: { enabled: true, image: 'docker:dind-rootless', artifacts_volume: 'artifacts' } };
-  const adapter = new DockerAdapter({ profile, dryRun: true });
-  assert.equal(adapter.dindSidecar().argv.includes('--privileged'), true);
+  const adapter = new DockerAdapter({ profile: {}, dryRun: true });
   assert.throws(
     () => adapter.docker(['run', '-v', '/var/run/docker.sock:/var/run/docker.sock']),
     /host Docker socket/,

@@ -9,6 +9,8 @@
   "last_shared_oss_sha": "",
   "cursor": "",
   "private_capabilities": "config/private-capabilities.example.json",
+  "build": { "mode": "local", "modes": ["local", "typed"] },
+  "remote": { "reconcile": false },
   "projects": {
     "cli": { "workspace": "cli", "deps": ["calm-models", "shared"] },
     "calm-hub": { "mavenModule": "calm-hub", "deps": ["calm-models"] },
@@ -44,9 +46,9 @@
   },
   "llm": {
     "protocol": "openai-chat",
-    "gateway": "${CALM_SYNC_GATEWAY_URL}",
+    "gateway": "http://llm-gateway:8090/v1/chat/completions",
     "headers": {
-      "authorization": "${CALM_SYNC_GATEWAY_AUTH}"
+      "authorization": "${CALM_SYNC_LLM_TOKEN}"
     },
     "model": "REPLACE_WITH_GATEWAY_MODEL_ID",
     "timeoutMs": 60000,
@@ -59,11 +61,6 @@
     "region": "REPLACE_WITH_REGION",
     "retention_days": 30,
     "capture_prompts": false
-  },
-  "dind": {
-    "enabled": true,
-    "image": "docker:dind-rootless",
-    "artifacts_volume": "calm-sync-artifacts"
   },
   "limits": {
     "parallelBuilders": 4,

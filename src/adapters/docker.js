@@ -22,18 +22,6 @@ export class DockerAdapter {
     return result.stdout;
   }
 
-  dindSidecar() {
-    if (!this.profile.dind?.enabled) throw new Error('DinD is disabled in the profile');
-    return this.docker([
-      'run', '--rm', '-d', '--name', 'calm-sync-dind',
-      '--network', 'factory-net',
-      '--privileged',
-      '-v', `${this.profile.dind.artifacts_volume}:/artifacts:ro`,
-      this.profile.dind.image,
-      '--host', 'tcp://0.0.0.0:2376',
-    ]);
-  }
-
   builder({ capability, network, seedPath, artifactsPath }) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(capability)) throw new Error('invalid capability id');
     if (!/^sandbox-[A-Za-z0-9][A-Za-z0-9._-]*$/.test(network ?? `sandbox-${capability}`)) {

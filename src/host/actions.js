@@ -5,6 +5,7 @@ import { validateApproval } from '../state/approvals.js';
 import { retry, transition } from '../state/machine.js';
 import { StateStore } from '../state/store.js';
 import { planRepoint } from '../repoint.js';
+import { applyRepoint, applySubmission } from './submit.js';
 
 export const FACTORY_ROOT = resolve(import.meta.dirname, '../..');
 
@@ -50,14 +51,20 @@ export function submitApprovedCapability({ storePath, profilePath, capability, a
   });
   const chain = planRepoint({ capabilities: Object.values(store.data.capabilities), parentId: cap.id });
   if (!chain.canPush) throw new Error(`descendants lack a recorded lease: ${chain.blocked.join(', ')}`);
-  if (apply) throw new Error('remote submission is a phase-5 seam; no push was performed');
+  if (apply) {
+    return applySubmission({
+      storePath, profilePath, capability: cap.id, env, root,
+    });
+  }
   return { capability: cap.id, push, pr, chain, applied: false };
 }
 
-export function repointCapability({ storePath, capability, apply = false }) {
+export function repointCapability({ storePath, profilePath, capability, apply = false, env = process.env, root = FACTORY_ROOT }) {
+  if (apply) {
+    return applyRepoint({ storePath, profilePath, parentId: capability, env, root });
+  }
   const store = new StateStore(storePath);
   const plan = planRepoint({ capabilities: Object.values(store.data.capabilities), parentId: capability });
-  if (apply) throw new Error('remote repoint is a phase-5 seam; no push was performed');
   return { ...plan, applied: false };
 }
 

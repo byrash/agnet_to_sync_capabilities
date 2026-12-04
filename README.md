@@ -1,47 +1,92 @@
-# CALM Sync Factory — orchestration skeleton
+# CALM Sync Factory
 
-Phase-1/2 implementation of the OSS → private capability sync factory. Discovery, multi-agent review and planning, deterministic classification, local build, host verification and the approval gate run end to end. Remote writes and real gateway calls are off by default.
+OSS → private capability sync with a multi-agent orchestration engine, a loopback UI and a SQLite coordination state service. This is a working local implementation of the early plan phases; the remote-write seams and some plan sections are still gated or out of scope (see the last section).
 
-## What runs today
+## Start everything in Docker
 
-- `npm test` — 36 tests, including a full pipeline test on a temporary git fixture that reaches `AWAITING_APPROVAL` with a persisted commit bundle and a valid audit chain.
-- `npm run check` — validates the profile, roles and placeholder LLM config; prints the hashes recorded on each run.
-- `node src/cli.js run --offline` — runs the pipeline with deterministic fixture agent responses. `--limit N` caps capabilities per run (default 3). Without `--offline`, the real gateway client is used and needs real config.
-- `node src/cli.js status`, `approve <cap>`, `submit-approved <cap>`, `repoint <cap>`, `retry-capability <cap>` — durable wait, approval, dry-run push/PR plans, repoint plans and explicit retry. Mutating commands refuse to touch a remote without `--apply`.
-- `npm run spike:bundle` — real git spike: named refs → bundle → verify → fresh clone resolves every required SHA, and omits an unnamed SHA.
-- `npm run spike:dind` — prints the rootless DinD sidecar command; `--apply` starts it.
-- `docker compose up` — state-service and policy kernel on `127.0.0.1`, plus the DinD sidecar on `factory-net`.
+```bash
+npm run start:docker    # builds the UI, starts all Compose services, runs one orchestrator pass
+```
 
-## Pipeline
+`state-service`, `policy-kernel`, `llm-gateway` and `ui-api` stay up; the `orchestrator` container is `--rm`, so it disappears when the run finishes. SQLite lives in the `state-data` volume, so the next run skips already-processed capabilities, re-evaluates quarantine, resumes interrupted builds and checks previously created PRs at run start. No DinD container is used.
 
-`DISCOVERED` → discovery review (LLM, schema-only) → DAG (hard edges stack true dependents, soft edges order only) → planner hints → plan → plan review (bounded two reject cycles) → deterministic conflict ladder → build → host verification + private-hunk check → `AWAITING_APPROVAL`.
+For local development without Compose:
 
-The LLM roles are in `roles/*.json` and `prompts/*.md`. All declare `tools: []`; the policy kernel validates tool calls, paths, commands and protected paths. Reviewers get no file-write tools. Agent config and prompts are hashed at run start; edits during a run are rejected.
+```bash
+npm install
+npm run start          # builds the React UI, then starts the Express API on http://127.0.0.1:5179
+```
 
-The conflict ladder uses patch-id/`git cherry`, a clean cherry-pick test, a ≤10-line trivial rule, and protected-path/hunk overlap → `PRIVATE_DIVERGENT` contention. `ALREADY_PRESENT` is terminal. Ambiguous private-hunk mappings fail closed.
+The API writes a random per-run token to `.state/ui-token`, injects it into the served page with a CSP nonce, and requires it as `Authorization: Bearer <token>` plus `X-CSRF-Token` on mutations. Origin is restricted to loopback and CORS is disabled. The UI edits `.state/profile.json`; the checked-in `config/profile.example.json` stays untouched.
 
-## Configure the LLM connection
+Other commands:
 
-Edit `config/profile.example.json` (or copy it and pass `--profile <path>`):
+```bash
+npm test               # 49 tests, including full pipelines and the API
+npm run check          # validate profile, roles and LLM config
+npm run spike:bundle   # real git named-ref bundle → verify → fresh clone
+npm run spike:mcp      # bearer-token MCP tool server boundary
+node src/cli.js run --offline --limit 1
+docker compose up      # state-service and policy kernel on 127.0.0.1 (no DinD)
+```
 
-- `llm.gateway` and `llm.headers` are `${ENV_VAR}` references. Set `CALM_SYNC_GATEWAY_URL` and `CALM_SYNC_GATEWAY_AUTH` on the host; values are never written to the profile, the snapshot or a container.
-- `llm.model` is the gateway model ID (`REPLACE_WITH_GATEWAY_MODEL_ID`). A role's `modelRef: "default"` uses it; an explicit `modelRef` overrides it.
-- `llm.protocol` is `openai-chat` (JSON-object response, no `tools` field). `src/llm/gateway-client.js` is the only gateway caller.
-- `data_governance.capture_prompts` is `false`: only hashes, model and token usage are returned.
+## What the UI does
 
-## Development assumptions (replace before production)
+Screens: run dashboard and history; config editor (repos, Bedrock proxy, custom headers, signing policy); capabilities with evidence/build/plan artifacts; capability DAG and stack graph; decision queue; durable approval queue; chain repoint plan; agent registry; **SQLite message channel**; append-only audit log.
 
-- `oss_path` and `private_path` both point at `../architecture-as-code`. This fixture has no private-only commits, so the private-manifest file is empty.
-- `discovery_ref` defaults to `HEAD`; the pipeline test uses a feature ref so the landed commit is not already in the base.
-- `commit_signing` is `none` for the fixture. Production must take it from private branch protection and set `signing_key_ref`; the signer already supports `all` and `tip` and fails closed without a key.
-- `private_remote` is a placeholder HTTPS URL. No code pushes to it. `submit-approved` and `repoint` print argv plans and refuse `--apply`.
-- Remote writes additionally require `CALM_SYNC_ALLOW_REMOTE_WRITE=1` and a scoped `GH_TOKEN`; the developer's `gh` login is never used.
-- Builder, verifier, state-service, policy-kernel and DinD images are placeholders. The builder command sets `--read-only`, `--cap-drop ALL`, `no-new-privileges` and a per-capability network, and rejects host-socket mounts. The DinD sidecar still uses `--privileged`; §26 spike 4 must be run for real before engine work and record the remaining privilege.
+The run button executes the pipeline:
+
+`DISCOVERED` → discovery review → DAG → planner hints → plan → plan review (bounded two reject cycles) → deterministic conflict ladder → build → host verification and private-hunk check → `AWAITING_APPROVAL`.
+
+Human gates in the UI: decide/re-plan, approval, submit preview, repoint preview, retry/release.
+
+## Multi-agent coordination
+
+All roles are in `roles/*.json` + `prompts/*.md`: `evidence-summarizer`, `discovery-reviewer`, `planner-hints`, `plan-reviewer`, `clarification`. Every role declares `tools: []`; the policy kernel validates tool calls, paths, commands, protected paths and branches. Roles and prompts are hashed at run start; mid-run edits are rejected.
+
+Agents coordinate through the state service's `messages` table (`src/state/messages.js`): each role receives messages addressed to it as untrusted data and posts its structured output back to the orchestrator with a hash. The UI shows the channel and the `agent_registry` (role → config hash, model ref, tools). The state-service HTTP API exposes `GET/POST /messages` and `GET /agents` with role-scoped tokens.
+
+## Storage and trust boundary
+
+- SQLite (`node:sqlite`) with forward-only schema versions, WAL, hashed audit chain, `VACUUM INTO` backup and a tested restore path. Git + artifacts remain the rebuildable source of truth.
+- Builder mode `local` uses a host scratch clone. Mode `typed` (`profile.build.mode = "typed"`) routes all work through the validated tools — `clone_seed`, `read_file`, `search`, `apply_patch`, `run_verification`, `post_evidence`, `bundle_commit` — and the bearer-token MCP server (`src/tools/mcp-server.js`). The seed is built in a scratch clone so the OSS checkout is never written to.
+- `run_lock`, `submit_lock` and `mutation_lock` have owner, heartbeat, expiry and takeover.
+- 72-hour version quarantine, signed-tip approval binding, and Docker adapter argv plans that reject host-socket mounts are all implemented.
+- **No DinD.** There are no TestContainers in the target integration tests, so the sidecar was removed; host Docker remains the only daemon used by the orchestrator.
+
+## Internal LLM gateway
+
+Agents never know the upstream provider details. They call the internal gateway on `factory-net`:
+
+- `POST /v1/chat/completions` — OpenAI-compatible; requires `Authorization: Bearer <CALM_SYNC_LLM_TOKEN>`.
+- The gateway forwards to `CALM_SYNC_GATEWAY_URL` (your Bedrock proxy) using host-only `CALM_SYNC_GATEWAY_AUTH` / `CALM_SYNC_UPSTREAM_HEADERS_JSON`. It retries 429/5xx and writes every call to SQLite with role, capability, token usage, request/response hashes, timing and redacted prompts.
+- `GET /health`, `GET /metrics` — health and call/token totals.
+
+`src/gateway/server.js` is the only component holding upstream credentials. A mature OSS gateway (LiteLLM, One-API, etc.) can be placed at `CALM_SYNC_GATEWAY_URL` if you prefer; the internal gateway and agent-facing contract stay unchanged.
+
+## Observability
+
+The UI's **Observability** tab shows a trace timeline (OTel-shaped `traceId`/`spanId`/capability spans), agent calls with model/tokens/timing, budget totals and audit status. `GET /api/events`, `/api/calls` and `/api/observability` expose the same data.
+
+Prompt/response payload capture is **off by default** (`data_governance.capture_prompts: false`); enable it in the UI config to inspect exactly what was sent to the model. Captured text is redacted before storage. Hashes, model, tokens and timings are always recorded.
+
+Build and verification logs are written per capability to `.state/artifacts/<cap>/` (`plan.md`, `evidence.json`, `builds.json` with full command output, `logs.txt`, `commit.bundle`) and surfaced through `/api/artifacts/:id/:file` and the UI's Capabilities and Observability screens. All of this lives in the shared `state-data` volume, so it survives container restarts.
+
+## Configure the LLM provider
+
+`config/profile.example.json` (or the UI config editor) uses `${ENV_VAR}` references:
+
+- `llm.gateway` — defaults to `http://llm-gateway:8090/v1/chat/completions` (the internal gateway above).
+- `llm.headers.authorization` — `${CALM_SYNC_LLM_TOKEN}` (the internal token).
+- `llm.model` — the gateway model ID; a role's `modelRef` overrides it.
+- `llm.protocol` — `openai-chat` with JSON-object output, no `tools` field.
+
+The token is **supplied** (env var or the UI's provider-token field, sent as `X-Provider-Token` for one run). It is never read from a Claude config file, written to the profile, persisted, or hashed into the fingerprint. Literal secrets in config fields are rejected; only `${ENV_VAR}` references are accepted. `src/llm/gateway-client.js` is the sole agent-side gateway caller.
 
 ## Still outside this implementation
 
-- The UI (§12) and its approval queue.
-- Real gateway calls, real private repo, scoped token, signing key and `private_remote` credentials.
-- Actual remote push, `gh pr create`, `gh stack link`, base edits and force-push leases; these are dry-run argv plans with transition and approval guards.
-- The plan's base-movement/diff-hash rule is still unresolved: recomputing `git diff <base_sha>..<final_sha>` cannot change. Implement it against the new base before enabling submit.
-- §26 spikes 2, 3, 5, 6 and 8 still need their real external fixtures. Spikes 1, 4 (command) and 7 (pipeline fixture) are exercised locally.
+- Remote writes are implemented but gated: `submit-approved --apply` / the UI's "Apply push + PR" imports the signed bundle, asserts the approved SHA, fetches the base, enforces the absent/equal/lease/no-lease push matrix, pushes with `--force-with-lease`, records coordinates before PR creation and creates or reuses a draft PR. `repoint --apply` edits PR bases bottom-up only after every published level is approved. Both require `CALM_SYNC_ALLOW_REMOTE_WRITE=1` and a scoped `GH_TOKEN`; dry-run is the default. Tests use a local bare repo and a fake `gh`. Not implemented: `gh stack link`, CODEOWNERS reviewer routing, and repoints needing a commit rewrite (these stop for a human instead of force-pushing).
+- GitHub API discovery (pagination, ETag, completeness flags), squash/merge/rebase-merge extraction and backfill.
+- Real container builders: the typed tools work in-process and through MCP, but the builder/verifier images are placeholders (`REPLACE_WITH_IMAGE_DIGEST`).
+- Real private repo, scoped GitHub token and signing key. Current fixtures use `../architecture-as-code` for both OSS and private paths and `commit_signing: none`.
+- Full hardening from plan §13: audit anchoring, encryption at rest, dashboards/alerts, complete runbook and the external spikes 2/3/5/6/8.

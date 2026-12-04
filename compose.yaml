@@ -5,10 +5,10 @@ services:
     command: ["node", "/app/src/state/server.js"]
     volumes:
       - ./src:/app/src:ro
-      - state-data:/state
+      - state-data:/app/.state
     environment:
       PORT: "8080"
-      STATE_FILE: /state/state.sqlite
+      STATE_FILE: /app/.state/state.sqlite
       ADMIN_TOKEN: ${CALM_SYNC_STATE_ADMIN_TOKEN:-dev-only-change-me}
       EXECUTOR_TOKEN: ${CALM_SYNC_EXECUTOR_TOKEN:-dev-only-change-me}
     ports:
@@ -28,17 +28,67 @@ services:
       - "127.0.0.1:8081:8081"
     networks: [factory-net]
 
-  dind-sidecar:
-    image: docker:dind-rootless
-    command: ["--host", "tcp://0.0.0.0:2376"]
-    privileged: true
+  llm-gateway:
+    build: { context: ., dockerfile: Dockerfile }
+    command: ["node", "/app/src/gateway/server.js"]
     volumes:
-      - artifacts:/artifacts:ro
+      - ./src:/app/src:ro
+      - state-data:/app/.state
+    environment:
+      PORT: "8090"
+      HOST: "0.0.0.0"
+      CALM_SYNC_LLM_TOKEN: ${CALM_SYNC_LLM_TOKEN:-dev-internal-token}
+      CALM_SYNC_GATEWAY_URL: ${CALM_SYNC_GATEWAY_URL:-}
+      CALM_SYNC_GATEWAY_AUTH: ${CALM_SYNC_GATEWAY_AUTH:-}
+      CALM_SYNC_UPSTREAM_HEADERS_JSON: ${CALM_SYNC_UPSTREAM_HEADERS_JSON:-}
     networks: [factory-net]
+
+  ui-api:
+    build: { context: ., dockerfile: Dockerfile }
+    working_dir: /app
+    command: ["node", "/app/src/api/server.js"]
+    volumes:
+      - ./src:/app/src:ro
+      - ./dist:/app/dist:ro
+      - ./config:/app/config:ro
+      - ./roles:/app/roles:ro
+      - ./prompts:/app/prompts:ro
+      - state-data:/app/.state
+    environment:
+      PORT: "5179"
+      HOST: "0.0.0.0"
+      CALM_SYNC_GATEWAY_URL: ${CALM_SYNC_GATEWAY_URL:-}
+      CALM_SYNC_GATEWAY_AUTH: ${CALM_SYNC_GATEWAY_AUTH:-}
+      CALM_SYNC_LLM_TOKEN: ${CALM_SYNC_LLM_TOKEN:-}
+      GH_TOKEN: ${GH_TOKEN:-}
+      CALM_SYNC_ALLOW_REMOTE_WRITE: ${CALM_SYNC_ALLOW_REMOTE_WRITE:-}
+    ports:
+      - "127.0.0.1:5179:5179"
+    networks: [factory-net]
+    depends_on: [state-service, policy-kernel, llm-gateway]
+
+  orchestrator:
+    build: { context: ., dockerfile: Dockerfile }
+    working_dir: /app
+    command: ["node", "/app/src/cli.js", "run", "--offline", "--limit", "3"]
+    volumes:
+      - ./src:/app/src:ro
+      - ./config:/app/config:ro
+      - ./roles:/app/roles:ro
+      - ./prompts:/app/prompts:ro
+      - ../architecture-as-code:/architecture-as-code:ro
+      - state-data:/app/.state
+    environment:
+      CALM_SYNC_GATEWAY_URL: ${CALM_SYNC_GATEWAY_URL:-}
+      CALM_SYNC_GATEWAY_AUTH: ${CALM_SYNC_GATEWAY_AUTH:-}
+      CALM_SYNC_LLM_TOKEN: ${CALM_SYNC_LLM_TOKEN:-}
+      GH_TOKEN: ${GH_TOKEN:-}
+      CALM_SYNC_ALLOW_REMOTE_WRITE: ${CALM_SYNC_ALLOW_REMOTE_WRITE:-}
+    networks: [factory-net]
+    depends_on: [state-service, policy-kernel, llm-gateway]
 
 volumes:
   state-data:
-  artifacts:
 
 networks:
   factory-net:

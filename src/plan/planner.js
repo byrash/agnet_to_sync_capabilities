@@ -8,7 +8,7 @@ export async function planCapability({ capability, dag, agents, protectedPaths, 
     subject: sanitize(capability.subject),
     files: capability.files ?? [],
     projects: capability.projects ?? [],
-  });
+  }, { capability: capability.id });
   const parents = dag.hard.filter((edge) => edge.to === capability.id).map((edge) => edge.from);
   return {
     version,
@@ -32,7 +32,7 @@ export async function planCapability({ capability, dag, agents, protectedPaths, 
 }
 
 export async function reviewPlan({ plan, agents }) {
-  const result = await agents.run('plan-reviewer', { plan });
+  const result = await agents.run('plan-reviewer', { plan }, { capability: plan.id });
   return {
     verdict: result.data.verdict,
     findings: result.data.findings,
@@ -47,6 +47,6 @@ export async function reviewDiscovery({ capability, agents }) {
     sha: capability.sha,
     subject: sanitize(capability.subject),
     files: capability.files ?? [],
-  });
+  }, { capability: capability.id });
   return { verdict: result.data.verdict, findings: result.data.findings };
 }

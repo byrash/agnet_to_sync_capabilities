@@ -13,15 +13,15 @@
     "ui:dev": "vite",
     "ui:build": "vite build",
     "start": "npm run ui:build && npm run api",
+    "start:docker": "npm run ui:build && docker compose up -d --remove-orphans state-service policy-kernel ui-api && docker compose run --rm --remove-orphans orchestrator",
     "spike:bundle": "node spikes/bundle-seed.mjs",
-    "spike:dind": "node spikes/dind.mjs"
+    "spike:mcp": "node spikes/mcp.mjs"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.11",
     "@tailwindcss/vite": "^4.3.5",
     "@vitejs/plugin-react": "^6.3.1",
     "@xyflow/react": "^13.0.3",
-    "hono": "^4.13.23",
+    "express": "^5.3.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwindcss": "^4.3.5",

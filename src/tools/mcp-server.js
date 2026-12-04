@@ -21,7 +21,7 @@ export function createToolServer({ token, roots, timeoutMs, protectedPaths = [],
       }
       const { tool, args = {}, capability } = JSON.parse(text);
       if (!capability || typeof capability !== 'string') return send(response, 400, { error: 'capability is required' });
-      const call = { tool, args: { ...args, capability } };
+      const call = { tool, args };
       const ctx = { roots, timeoutMs, protectedPaths, capability, postEvidence };
       return send(response, 200, { result: executeTool(call, ctx) });
     } catch (error) {

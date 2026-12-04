@@ -1,12 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, extname, relative, resolve, sep } from 'node:path';
+import { dirname, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Hono } from 'hono';
-import { serve } from '@hono/node-server';
+import express from 'express';
 import { activeProfilePath, loadProfile } from '../config.js';
 import { loadRoles, roleSnapshot } from '../roles/index.js';
 import { StateStore } from '../state/store.js';
+import { LockHeld, LockManager } from '../state/locks.js';
 import { OfflineRouter } from '../llm/offline-router.js';
 import { run } from '../orchestrator.js';
 import {
@@ -16,6 +16,11 @@ import {
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const ORIGIN = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
+const CONTENT_TYPES = {
+  '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.html': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.woff2': 'font/woff2', '.json': 'application/json',
+};
 
 export function generateToken() {
   return randomBytes(24).toString('hex');
@@ -35,29 +40,23 @@ function validateProfileCandidate(profile) {
   }
 }
 
-const CONTENT_TYPES = {
-  '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.html': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
-  '.woff2': 'font/woff2', '.json': 'application/json',
-};
-
 function registerUI(app, token, uiDir) {
   const indexPath = resolve(uiDir, 'index.html');
   if (!existsSync(indexPath)) return;
-  const safeAsset = (c, path) => {
-    const target = resolve(uiDir, path.replace(/^\/+/, ''));
-    const rel = relative(uiDir, target);
-    if (rel.startsWith('..') || rel.startsWith(sep) || !existsSync(target)) return null;
-    return c.body(readFileSync(target), 200, { 'content-type': CONTENT_TYPES[extname(target)] ?? 'application/octet-stream' });
-  };
-  app.get('/assets/*', (c) => safeAsset(c, c.req.path) ?? c.notFound());
-  app.get('/*', (c) => {
-    if (c.req.path.startsWith('/api/')) return c.notFound();
+  app.use('/assets', express.static(resolve(uiDir, 'assets'), {
+    dotfiles: 'deny',
+    setHeaders(response, file) {
+      response.set('content-type', CONTENT_TYPES[file.slice(file.lastIndexOf('.'))] ?? 'application/octet-stream');
+    },
+  }));
+  app.use('/assets', (request, response) => response.status(404).json({ error: 'asset not found' }));
+  app.get(/.*/, (request, response) => {
+    if (request.path.startsWith('/api/')) return response.status(404).json({ error: 'not found' });
     const nonce = randomBytes(16).toString('base64');
-    c.set('cspNonce', nonce);
+    response.set('content-security-policy', CSP.replace("script-src 'self'", `script-src 'self' 'nonce-${nonce}'`));
     const html = readFileSync(indexPath, 'utf8').replace('</head>',
       `<script nonce="${nonce}">window.__CALM_SYNC_TOKEN__=${JSON.stringify(token)};</script></head>`);
-    return c.body(html, 200, { 'content-type': CONTENT_TYPES['.html'] });
+    return response.status(200).type('html').send(html);
   });
 }
 
@@ -71,63 +70,59 @@ export function createApp({
 } = {}) {
   const resolvedStore = storePath ?? resolve(root, '.state/state.sqlite');
   const resolvedProfile = profilePath ?? activeProfilePath(root);
-  const app = new Hono();
+  const app = express();
+  const locks = new LockManager({ dir: resolve(root, '.state/locks') });
   let running = false;
 
-  app.use('*', async (c, next) => {
-    await next();
-    const nonce = c.get('cspNonce');
-    c.res.headers.set('Content-Security-Policy', nonce
-      ? CSP.replace("script-src 'self'", `script-src 'self' 'nonce-${nonce}'`) : CSP);
-    c.res.headers.set('X-Content-Type-Options', 'nosniff');
-    c.res.headers.set('X-Frame-Options', 'DENY');
-    c.res.headers.set('Referrer-Policy', 'no-referrer');
+  app.use((request, response, next) => {
+    response.set('content-security-policy', CSP);
+    response.set('x-content-type-options', 'nosniff');
+    response.set('x-frame-options', 'DENY');
+    response.set('referrer-policy', 'no-referrer');
+    next();
   });
-
-  app.use('/api/*', async (c, next) => {
-    if (c.req.path === '/api/health') return next();
-    const origin = c.req.header('origin');
-    if (origin && !ORIGIN.test(origin)) return c.json({ error: 'origin not allowed' }, 403);
-    if (c.req.header('authorization') !== `Bearer ${token}`) return c.json({ error: 'unauthorized' }, 401);
-    if (!SAFE_METHODS.has(c.req.method) && c.req.header('x-csrf-token') !== token) {
-      return c.json({ error: 'csrf token mismatch' }, 403);
+  app.use(express.json({ limit: '1mb' }));
+  app.use('/api', (request, response, next) => {
+    if (request.path === '/health') return next();
+    const origin = request.get('origin');
+    if (origin && !ORIGIN.test(origin)) return response.status(403).json({ error: 'origin not allowed' });
+    if (request.get('authorization') !== `Bearer ${token}`) return response.status(401).json({ error: 'unauthorized' });
+    if (!SAFE_METHODS.has(request.method) && request.get('x-csrf-token') !== token) {
+      return response.status(403).json({ error: 'csrf token mismatch' });
     }
-    await next();
+    return next();
   });
 
-  app.onError((error, c) => c.json({ error: error.message }, 400));
+  app.get('/api/health', (request, response) => response.json({ ok: true }));
 
-  app.get('/api/health', (c) => c.json({ ok: true }));
-
-  app.get('/api/config', (c) => {
+  app.get('/api/config', (request, response) => {
     const { profile, fingerprint } = loadProfile(resolvedProfile, env);
     const roles = loadRoles();
-    return c.json({
+    response.json({
       profilePath: resolvedProfile, profile, fingerprint,
       roles: Object.keys(roles), roleSnapshot: roleSnapshot(roles),
     });
   });
 
-  app.put('/api/config', async (c) => {
-    if (running) return c.json({ error: 'run in progress; config is locked' }, 409);
-    const body = await c.req.json().catch(() => ({}));
-    validateProfileCandidate(body.profile);
+  app.put('/api/config', (request, response) => {
+    if (running) return response.status(409).json({ error: 'run in progress; config is locked' });
+    validateProfileCandidate(request.body?.profile);
     mkdirSync(dirname(resolvedProfile), { recursive: true });
     const temp = `${resolvedProfile}.tmp`;
-    writeFileSync(temp, `${JSON.stringify(body.profile, null, 2)}\n`, { mode: 0o600 });
+    writeFileSync(temp, `${JSON.stringify(request.body.profile, null, 2)}\n`, { mode: 0o600 });
     try {
       const { fingerprint } = loadProfile(temp, env);
       renameSync(temp, resolvedProfile);
-      return c.json({ ok: true, fingerprint });
+      return response.json({ ok: true, fingerprint });
     } catch (error) {
       rmSync(temp, { force: true });
-      return c.json({ error: error.message }, 400);
+      return response.status(400).json({ error: error.message });
     }
   });
 
-  app.get('/api/roles', (c) => {
+  app.get('/api/roles', (request, response) => {
     const roles = loadRoles();
-    return c.json({
+    response.json({
       roleSnapshot: roleSnapshot(roles),
       roles: Object.values(roles).map(({ id, modelRef, tools, schema, promptFile, prompt }) => ({
         id, modelRef, tools, schema, promptFile, prompt,
@@ -135,102 +130,169 @@ export function createApp({
     });
   });
 
-  app.get('/api/status', (c) => {
+  app.get('/api/messages', (request, response) => {
+    const store = new StateStore(resolvedStore);
+    response.json({ messages: store.listMessages({
+      capability: request.query.capability || undefined,
+      channel: request.query.channel || undefined,
+    }) });
+  });
+
+  app.get('/api/agents', (request, response) => {
+    const store = new StateStore(resolvedStore);
+    response.json({ registry: store.data.agentRegistry, tokens: Object.keys(store.data.agentTokens) });
+  });
+
+  app.get('/api/events', (request, response) => {
+    const store = new StateStore(resolvedStore);
+    response.json({
+      traceId: store.listEvents({ limit: 1 }).at(-1)?.trace_id ?? null,
+      events: store.listEvents({
+        capability: request.query.capability || undefined,
+        limit: Number(request.query.limit) || 500,
+      }),
+    });
+  });
+
+  app.get('/api/calls', (request, response) => {
+    const store = new StateStore(resolvedStore);
+    response.json({ calls: store.listCalls({
+      capability: request.query.capability || undefined,
+      limit: Number(request.query.limit) || 500,
+    }) });
+  });
+
+  app.get('/api/observability', (request, response) => {
+    const store = new StateStore(resolvedStore);
+    const calls = store.listCalls();
+    const byRole = {};
+    let tokens = 0;
+    for (const call of calls) {
+      byRole[call.role] = (byRole[call.role] ?? 0) + 1;
+      tokens += call.tokens ?? 0;
+    }
+    const { profile } = loadProfile(resolvedProfile, env);
+    response.json({
+      running, auditValid: store.verifyAudit(), traceId: store.listEvents({ limit: 1 }).at(-1)?.trace_id ?? null,
+      events: store.data.events.length, calls: calls.length, byRole, tokens,
+      budget: profile.limits?.runBudgetTokens ?? null,
+      capturePrompts: profile.data_governance?.capture_prompts === true,
+    });
+  });
+
+  app.get('/api/status', (request, response) => {
     const store = new StateStore(resolvedStore);
     const counts = {};
     for (const cap of Object.values(store.data.capabilities)) counts[cap.state] = (counts[cap.state] ?? 0) + 1;
-    return c.json({ running, capabilities: counts, approvals: Object.keys(store.data.approvals).length, auditValid: store.verifyAudit() });
+    response.json({ running, capabilities: counts, approvals: Object.keys(store.data.approvals).length, auditValid: store.verifyAudit() });
   });
 
-  app.get('/api/capabilities', (c) => {
+  app.get('/api/capabilities', (request, response) => {
     const store = new StateStore(resolvedStore);
-    return c.json({ capabilities: Object.values(store.data.capabilities) });
+    response.json({ capabilities: Object.values(store.data.capabilities) });
   });
 
-  app.get('/api/capabilities/:id', (c) => {
-    const cap = new StateStore(resolvedStore).capability(c.req.param('id'));
-    return cap ? c.json(cap) : c.json({ error: 'unknown capability' }, 404);
+  app.get('/api/capabilities/:id', (request, response) => {
+    const cap = new StateStore(resolvedStore).capability(request.params.id);
+    return cap ? response.json(cap) : response.status(404).json({ error: 'unknown capability' });
   });
 
-  app.post('/api/run', async (c) => {
-    if (running) return c.json({ error: 'run already in progress' }, 409);
-    const body = await c.req.json().catch(() => ({}));
+  app.post('/api/run', async (request, response) => {
+    if (running) return response.status(409).json({ error: 'run already in progress' });
+    const body = request.body ?? {};
     const limit = Number.isInteger(body.limit) && body.limit > 0 ? body.limit : undefined;
-    const providerToken = c.req.header('x-provider-token') ?? body.providerToken;
+    const providerToken = request.get('x-provider-token') ?? body.providerToken;
     const envForRun = {
       ...env,
       ...(typeof providerToken === 'string' && providerToken ? { CALM_SYNC_LLM_TOKEN: providerToken } : {}),
     };
+    let lock;
+    try {
+      lock = locks.acquire('run_lock', { owner: `run-${Date.now()}-${Math.random().toString(16).slice(2)}` });
+    } catch (error) {
+      if (error instanceof LockHeld) return response.status(409).json({ error: error.message });
+      throw error;
+    }
     running = true;
     try {
       const result = await run({
         profilePath: resolvedProfile, storePath: resolvedStore, env: envForRun,
         router: body.offline === false ? undefined : new OfflineRouter(), limit,
       });
-      return c.json(result);
+      return response.json(result);
     } finally {
       running = false;
+      lock.release();
     }
   });
 
-  const action = (handler) => (c) => {
+  const action = (handler) => (request, response) => {
     try {
-      return c.json(handler(c));
+      return response.json(handler(request));
     } catch (error) {
-      return c.json({ error: error.message }, 400);
+      return response.status(400).json({ error: error.message });
     }
   };
 
-  app.post('/api/approve/:id', action((c) => approveCapability({
-    storePath: resolvedStore, capability: c.req.param('id'), actor: c.req.header('x-actor') ?? 'human',
-  })));
-
-  app.post('/api/submit-approved/:id', action((c) => submitApprovedCapability({
-    storePath: resolvedStore, profilePath: resolvedProfile, capability: c.req.param('id'),
-    apply: c.req.query('apply') === '1', env,
-  })));
-
-  app.post('/api/decide/:id', async (c) => {
+  const guarded = (name, handler) => action((request) => {
+    const submit = name === 'submit' ? locks.acquire('submit_lock') : null;
+    const mutation = locks.acquire('mutation_lock');
     try {
-      const body = await c.req.json().catch(() => ({}));
-      return c.json(decideCapability({
-        storePath: resolvedStore, capability: c.req.param('id'),
-        decision: body.decision, actor: c.req.header('x-actor') ?? 'human',
-      }));
-    } catch (error) {
-      return c.json({ error: error.message }, 400);
+      return handler(request);
+    } finally {
+      mutation.release();
+      submit?.release();
     }
   });
 
-  app.post('/api/repoint/:id', action((c) => repointCapability({
-    storePath: resolvedStore, capability: c.req.param('id'), apply: c.req.query('apply') === '1',
+  app.post('/api/approve/:id', action((request) => approveCapability({
+    storePath: resolvedStore, capability: request.params.id, actor: request.get('x-actor') ?? 'human',
   })));
 
-  app.post('/api/retry/:id', action((c) => retryCapability({
-    storePath: resolvedStore, capability: c.req.param('id'), actor: c.req.header('x-actor') ?? 'human',
+  app.post('/api/submit-approved/:id', guarded('submit', (request) => submitApprovedCapability({
+    storePath: resolvedStore, profilePath: resolvedProfile, capability: request.params.id,
+    apply: request.query.apply === '1', env,
   })));
 
-  app.get('/api/audit', (c) => {
+  app.post('/api/decide/:id', action((request) => decideCapability({
+    storePath: resolvedStore, capability: request.params.id,
+    decision: request.body?.decision, actor: request.get('x-actor') ?? 'human',
+  })));
+
+  app.post('/api/repoint/:id', guarded('repoint', (request) => repointCapability({
+    storePath: resolvedStore, profilePath: resolvedProfile, capability: request.params.id,
+    apply: request.query.apply === '1', env, root,
+  })));
+
+  app.post('/api/retry/:id', action((request) => retryCapability({
+    storePath: resolvedStore, capability: request.params.id, actor: request.get('x-actor') ?? 'human',
+  })));
+
+  app.get('/api/audit', (request, response) => {
     const store = new StateStore(resolvedStore);
-    const limit = Number(c.req.query('limit')) || 200;
-    return c.json({ audit: store.data.audit.slice(-limit) });
+    const limit = Number(request.query.limit) || 200;
+    response.json({ audit: store.data.audit.slice(-limit) });
   });
 
-  app.get('/api/artifacts/:id/:file', (c) => {
-    const id = c.req.param('id');
-    const file = c.req.param('file');
+  app.get('/api/artifacts/:id/:file', (request, response) => {
+    const { id, file } = request.params;
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(file)) {
-      return c.json({ error: 'invalid artifact path' }, 400);
+      return response.status(400).json({ error: 'invalid artifact path' });
     }
     const artifactsRoot = resolve(root, '.state/artifacts');
     const target = resolve(artifactsRoot, id, file);
     const rel = relative(artifactsRoot, target);
-    if (rel.startsWith('..') || rel.includes('..')) return c.json({ error: 'path escape' }, 403);
-    if (!existsSync(target)) return c.json({ error: 'artifact not found' }, 404);
+    if (rel.startsWith('..') || rel.includes('..')) return response.status(403).json({ error: 'path escape' });
+    if (!existsSync(target)) return response.status(404).json({ error: 'artifact not found' });
     const text = readFileSync(target);
-    if (file.endsWith('.json')) return c.json(JSON.parse(text.toString('utf8')));
-    if (file.endsWith('.bundle')) return c.body(text, 200, { 'content-type': 'application/octet-stream' });
-    return c.body(text.toString('utf8'), 200, { 'content-type': 'text/plain; charset=utf-8' });
+    if (file.endsWith('.json')) return response.json(JSON.parse(text.toString('utf8')));
+    if (file.endsWith('.bundle')) return response.status(200).type('application/octet-stream').send(text);
+    return response.status(200).type('text/plain; charset=utf-8').send(text.toString('utf8'));
+  });
+
+  app.use((error, request, response, next) => {
+    if (response.headersSent) return next(error);
+    return response.status(400).json({ error: error.message });
   });
 
   registerUI(app, token, uiDir);
@@ -241,14 +303,15 @@ export function startServer(options = {}) {
   const { app, token } = createApp(options);
   const root = options.root ?? FACTORY_ROOT;
   const port = Number(options.port ?? process.env.PORT ?? 5179);
+  const hostname = options.host ?? process.env.HOST ?? '127.0.0.1';
   const stateDir = resolve(root, '.state');
   mkdirSync(stateDir, { recursive: true });
   const tokenPath = resolve(stateDir, 'ui-token');
   writeFileSync(tokenPath, `${token}\n`, { mode: 0o600 });
   const workingProfile = resolve(stateDir, 'profile.json');
   if (!existsSync(workingProfile)) copyFileSync(resolve(root, 'config/profile.example.json'), workingProfile);
-  serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, () => {
-    console.log(`CALM Sync UI API on http://127.0.0.1:${port} (token in ${tokenPath})`);
+  app.listen(port, hostname, () => {
+    console.log(`CALM Sync UI API on http://${hostname}:${port} (token in ${tokenPath})`);
   });
   return { app, token, port };
 }

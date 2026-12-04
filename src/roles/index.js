@@ -30,6 +30,12 @@ export function roleSnapshot(roles) {
   return createHash('sha256').update(material.join('\n')).digest('hex');
 }
 
+export function roleHashes(roles) {
+  return Object.fromEntries(Object.values(roles).map((role) => [role.id, createHash('sha256').update(
+    JSON.stringify({ schema: role.schema, prompt: role.prompt, modelRef: role.modelRef, tools: role.tools }),
+  ).digest('hex')]));
+}
+
 export function assertRolesUnchanged(roles, snapshot) {
   if (roleSnapshot(roles) !== snapshot) throw new Error('agent prompts or config changed during the run');
 }

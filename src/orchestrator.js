@@ -1,14 +1,19 @@
-import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { assertProfileUnchanged, loadProfile, repoPath } from './config.js';
 import { Agents } from './agents/index.js';
 import { OfflineRouter } from './llm/offline-router.js';
-import { assertRolesUnchanged, loadRoles, roleSnapshot } from './roles/index.js';
+import { assertRolesUnchanged, loadRoles, roleHashes, roleSnapshot } from './roles/index.js';
+import { MessageBus } from './state/messages.js';
+import { GitHubAdapter } from './adapters/github.js';
+import { reconcileAtStart } from './orchestrator/reconcile.js';
+import { Trace } from './observability.js';
 import { buildDag } from './plan/dag.js';
 import { planCapability, reviewDiscovery, reviewPlan } from './plan/planner.js';
 import { classify } from './build/classifier.js';
 import { buildCapability } from './build/local-builder.js';
+import { buildTypedCapability } from './build/typed-builder.js';
 import { verifyCapability } from './verify/verifier.js';
 import { createApproval } from './state/approvals.js';
 import { transition } from './state/machine.js';
@@ -52,10 +57,31 @@ function resolveProjects(capability, projects) {
 }
 
 async function processCapability({ capability, ctx }) {
-  const { agents, dag, profile, repo, baseSha, store, privateManifest, scratchRoot, env, artifactsRoot } = ctx;
+  const { agents, dag, profile, repo, baseSha, store, privateManifest, scratchRoot, env, artifactsRoot, trace } = ctx;
   if (store.capability(capability.id)) return { id: capability.id, skipped: true };
+  trace.span(capability.id, 'capability-start', { sha: capability.sha });
+
+  const writeArtifacts = (verification, extra = {}) => {
+    const dir = resolve(artifactsRoot, capability.id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(resolve(dir, 'evidence.json'), `${JSON.stringify({
+      id: capability.id, sha: capability.sha, subject: capability.subject,
+      body: capability.body, files: capability.files, refs: capability.refs,
+      projects: capability.projects, conflictClass: extra.conflictClass ?? 'UNCLASSIFIED',
+    }, null, 2)}\n`);
+    writeFileSync(resolve(dir, 'plan.md'), `# ${capability.id}\n\n${capability.subject}\n\n${JSON.stringify(extra.plan ?? {}, null, 2)}\n`);
+    writeFileSync(resolve(dir, 'builds.json'), `${JSON.stringify({
+      capability: capability.id, mode: profile.build?.mode ?? 'local',
+      conflictClass: extra.conflictClass, finalSha: extra.finalSha ?? null,
+      verification: verification ?? null, ...extra,
+    }, null, 2)}\n`);
+    writeFileSync(resolve(dir, 'logs.txt'), (verification?.commands ?? [])
+      .map((item) => `$ ${item.command} (exit ${item.exitCode})\n${item.output}`).join('\n\n'));
+    return dir;
+  };
 
   const discovery = await reviewDiscovery({ capability, agents });
+  trace.span(capability.id, 'discovery-review', { verdict: discovery.verdict });
   if (discovery.verdict !== 'complete') {
     store.setCapability(capability.id, { state: 'EVIDENCE_INCOMPLETE', findings: discovery.findings }, 'host');
     return { id: capability.id, state: 'EVIDENCE_INCOMPLETE' };
@@ -79,12 +105,14 @@ async function processCapability({ capability, ctx }) {
     }, 'host');
     return { id: capability.id, state: 'AWAITING_DECISION', reason: 'CONTENTION' };
   }
+  trace.span(capability.id, 'plan', { version: plan.version, review: review.verdict });
   const planned = transition(transition('DISCOVERED', 'PLANNED', {}), 'PLAN_APPROVED', {});
   const classification = classify({
     repo, baseSha, landedSha: capability.sha,
     protectedPaths: profile.protected_paths ?? [], scratchRoot,
   });
 
+  trace.span(capability.id, 'classification', { conflictClass: classification.conflictClass });
   if (classification.conflictClass === 'ALREADY_PRESENT') {
     store.setCapability(capability.id, {
       state: 'ALREADY_PRESENT', plan, conflictClass: classification.conflictClass, planned,
@@ -96,7 +124,7 @@ async function processCapability({ capability, ctx }) {
       plan, conflictClass: classification.conflictClass,
       conflictFiles: classification.conflictFiles ?? [],
       question: 'Can this land without touching a private-only capability?',
-    });
+    }, { capability: capability.id });
     store.setCapability(capability.id, {
       state: 'AWAITING_DECISION', reason: 'CONTENTION', returnState: 'PLANNED',
       plan, conflictClass: classification.conflictClass, conflictFiles: classification.conflictFiles,
@@ -105,7 +133,8 @@ async function processCapability({ capability, ctx }) {
     return { id: capability.id, state: 'AWAITING_DECISION', reason: 'CONTENTION' };
   }
 
-  const built = buildCapability({
+  const builder = profile.build?.mode === 'typed' ? buildTypedCapability : buildCapability;
+  const built = builder({
     repo, baseSha, landedSha: capability.sha,
     capability: { ...capability, planVersion: plan.version },
     profile, scratchRoot, env,
@@ -117,7 +146,10 @@ async function processCapability({ capability, ctx }) {
       privateManifest,
       commands: profile.verification?.hostCommands ?? [],
     });
+    trace.span(capability.id, 'verification', { ok: verification.ok, mode: profile.build?.mode ?? 'local' });
     if (!verification.ok) {
+      writeArtifacts(verification, { state: 'FAILED', plan, conflictClass: classification.conflictClass, finalSha: built.finalSha });
+      trace.span(capability.id, 'artifacts', { state: 'FAILED' });
       store.setCapability(capability.id, {
         state: 'FAILED', plan, conflictClass: classification.conflictClass,
         verification: { ...verification, commands: verification.commands.map(({ output, ...rest }) => rest) },
@@ -128,10 +160,12 @@ async function processCapability({ capability, ctx }) {
       capability: capability.id, finalSha: built.finalSha, diffHash: built.diffHash,
       baseSha, planVersion: plan.version, actor: 'pipeline',
     });
-    const artifactDir = resolve(artifactsRoot, capability.id);
-    mkdirSync(artifactDir, { recursive: true });
+    const artifactDir = writeArtifacts(verification, {
+      state: 'AWAITING_APPROVAL', plan, conflictClass: classification.conflictClass, finalSha: built.finalSha,
+    });
     const bundle = resolve(artifactDir, 'commit.bundle');
     copyFileSync(built.bundle, bundle);
+    trace.span(capability.id, 'artifacts', { state: 'AWAITING_APPROVAL' });
     store.setCapability(capability.id, {
       state: 'AWAITING_APPROVAL', plan, conflictClass: classification.conflictClass,
       baseSha, finalSha: built.finalSha, diffHash: built.diffHash,
@@ -152,7 +186,6 @@ export async function run({ profilePath, storePath, env = process.env, router, l
   const { profile, fingerprint } = loadProfile(profilePath, env);
   const roles = loadRoles();
   const roleHash = roleSnapshot(roles);
-  const agents = new Agents({ profile, roles, env, router: router ?? new OfflineRouter() });
   const factoryRoot = resolve(dirname(profilePath), '..');
   const repo = repoPath(profile, 'oss_path', factoryRoot);
   const baseSha = git(repo, ['rev-parse', 'HEAD']);
@@ -164,14 +197,36 @@ export async function run({ profilePath, storePath, env = process.env, router, l
   assertProfileUnchanged(profilePath, fingerprint, env);
   assertRolesUnchanged(roles, roleHash);
 
+  const adapter = new GitHubAdapter({ profile, env, dryRun: profile.remote?.reconcile !== true });
+  const reconciliation = reconcileAtStart({ store, adapter, apply: profile.remote?.reconcile === true });
+  if (reconciliation.repoint.length) {
+    store.appendAudit({ action: 'repoint-pending', parents: reconciliation.repoint }, 'host');
+  }
+
+  const runId = `run-${Date.now()}`;
+  const trace = new Trace({ store, runId });
+  trace.span(null, 'run-start', { profile: profile.id, baseSha, reconciliation });
+  const bus = new MessageBus({ store, runId });
+  const hashes = roleHashes(roles);
+  for (const role of Object.values(roles)) {
+    store.registerAgent(role.id, {
+      configHash: hashes[role.id], modelRef: role.modelRef ?? 'default', tools: role.tools ?? [],
+    });
+  }
+  const agents = new Agents({
+    profile, roles, env, router: router ?? new OfflineRouter(), bus,
+    trace, store, capturePrompts: profile.data_governance?.capture_prompts === true,
+  });
+
   const capabilities = discover(repo, profile.cursor, profile.discovery_ref ?? 'HEAD').map((cap) => ({
     ...cap,
     projects: resolveProjects(cap, profile.projects ?? {}),
   }));
+  trace.span(null, 'discovery', { count: capabilities.length });
   const dag = buildDag(capabilities, { projects: profile.projects ?? {}, buildOrder: Object.keys(profile.projects ?? {}) });
 
   const ctx = {
-    agents, dag, profile, repo, baseSha, store, privateManifest,
+    agents, dag, profile, repo, baseSha, store, privateManifest, trace,
     scratchRoot: undefined, env,
     artifactsRoot: resolve(factoryRoot, profile.state?.artifacts ?? '.state/artifacts'),
   };
@@ -199,6 +254,7 @@ export async function run({ profilePath, storePath, env = process.env, router, l
     profileFingerprint: fingerprint,
     roleSnapshot: roleHash,
     baseSha,
+    reconciliation,
     dag: { edges: dag.edges.length, cycles: dag.cycles },
     agentCalls: agents.calls.length,
     results,

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createApp } from '../src/api/server.js';
+import { request } from './helpers/http.js';
 import { StateStore } from '../src/state/store.js';
 import { makeFixture } from './helpers/git-fixture.js';
 
@@ -43,14 +44,14 @@ function setup() {
 test('API enforces the loopback token, Origin check and CSRF', async () => {
   const ctx = setup();
   try {
-    assert.deepEqual(await (await ctx.app.request('/api/health')).json(), { ok: true });
-    assert.equal((await ctx.app.request('/api/config')).status, 401);
-    assert.equal((await ctx.app.request('/api/config', { headers: { authorization: `Bearer ${TOKEN}` } })).status, 200);
-    assert.equal((await ctx.app.request('/api/config', { headers: { ...auth, origin: 'https://evil.example' } })).status, 403);
-    assert.equal((await ctx.app.request('/api/retry/cap-test', {
+    assert.deepEqual(await (await request(ctx.app,'/api/health')).json(), { ok: true });
+    assert.equal((await request(ctx.app,'/api/config')).status, 401);
+    assert.equal((await request(ctx.app,'/api/config', { headers: { authorization: `Bearer ${TOKEN}` } })).status, 200);
+    assert.equal((await request(ctx.app,'/api/config', { headers: { ...auth, origin: 'https://evil.example' } })).status, 403);
+    assert.equal((await request(ctx.app,'/api/retry/cap-test', {
       method: 'POST', headers: { ...auth, 'x-csrf-token': 'wrong' }, body: '{}',
     })).status, 403);
-    const config = await ctx.app.request('/api/config', { headers: auth });
+    const config = await request(ctx.app,'/api/config', { headers: auth });
     assert.equal(config.status, 200);
     assert.match(config.headers.get('content-security-policy'), /default-src 'self'/);
     assert.equal((await config.json()).profile.id, 'finos-architecture-as-code');
@@ -73,32 +74,56 @@ test('UI is served with a nonce-pinned token and confined static assets', async 
       profilePath: join(root, 'config/profile.json'),
       token: TOKEN,
     });
-    const page = await app.request('/');
+    const page = await request(app,'/');
     const html = await page.text();
     const nonce = html.match(/nonce="([^"]+)"/)?.[1];
     assert.ok(nonce);
     assert.match(html, new RegExp(`window\\.__CALM_SYNC_TOKEN__="${TOKEN}"`));
     assert.ok(page.headers.get('content-security-policy').includes(`nonce-${nonce}`));
-    const asset = await app.request('/assets/app.js');
+    const asset = await request(app,'/assets/app.js');
     assert.equal(asset.status, 200);
     assert.equal(await asset.text(), 'console.log("ui");');
-    assert.equal((await app.request('/assets/missing.js')).status, 404);
+    assert.equal((await request(app,'/assets/missing.js')).status, 404);
   } finally {
     rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('agents coordinate through the SQLite message channel and registry', async () => {
+  const ctx = setup();
+  try {
+    const runResult = await request(ctx.app,'/api/run', {
+      method: 'POST', headers: auth, body: JSON.stringify({ offline: true, limit: 1 }),
+    });
+    assert.equal(runResult.status, 200);
+    const id = (await runResult.json()).results[0].id;
+    const messages = await (await request(ctx.app,`/api/messages?capability=${encodeURIComponent(id)}`, { headers: auth })).json();
+    const roles = messages.messages.map((m) => m.from);
+    assert.ok(roles.includes('discovery-reviewer'));
+    assert.ok(roles.includes('planner-hints'));
+    assert.ok(roles.includes('plan-reviewer'));
+    assert.equal(messages.messages.every((m) => m.capability === id && m.hash.length === 64), true);
+
+    const registry = await (await request(ctx.app,'/api/agents', { headers: auth })).json();
+    assert.equal(typeof registry.registry['plan-reviewer'].configHash, 'string');
+    assert.deepEqual(registry.registry['plan-reviewer'].tools, []);
+    assert.equal((await new StateStore(ctx.storePath)).verifyAudit(), true);
+  } finally {
+    rmSync(ctx.fixture.root, { recursive: true, force: true });
   }
 });
 
 test('config editor accepts env references and rejects literal secrets', async () => {
   const ctx = setup();
   try {
-    const current = (await (await ctx.app.request('/api/config', { headers: auth })).json()).profile;
-    const bad = await ctx.app.request('/api/config', {
+    const current = (await (await request(ctx.app,'/api/config', { headers: auth })).json()).profile;
+    const bad = await request(ctx.app,'/api/config', {
       method: 'PUT', headers: auth,
       body: JSON.stringify({ profile: { ...current, llm: { ...current.llm, headers: { authorization: 'Bearer real-token' } } } }),
     });
     assert.equal(bad.status, 400);
     assert.match((await bad.json()).error, /ENV_VAR/);
-    const good = await ctx.app.request('/api/config', {
+    const good = await request(ctx.app,'/api/config', {
       method: 'PUT', headers: auth, body: JSON.stringify({ profile: current }),
     });
     assert.equal(good.status, 200);
@@ -111,7 +136,7 @@ test('config editor accepts env references and rejects literal secrets', async (
 test('API runs the pipeline and drives the durable approval and submit gates', async () => {
   const ctx = setup();
   try {
-    const runResult = await ctx.app.request('/api/run', {
+    const runResult = await request(ctx.app,'/api/run', {
       method: 'POST', headers: auth, body: JSON.stringify({ offline: true, limit: 1 }),
     });
     assert.equal(runResult.status, 200);
@@ -119,18 +144,25 @@ test('API runs the pipeline and drives the durable approval and submit gates', a
     assert.equal(summary.results[0].state, 'AWAITING_APPROVAL');
     const id = summary.results[0].id;
 
-    const capabilities = await (await ctx.app.request('/api/capabilities', { headers: auth })).json();
+    const capabilities = await (await request(ctx.app,'/api/capabilities', { headers: auth })).json();
     assert.equal(capabilities.capabilities.length, 1);
-    assert.equal((await ctx.app.request(`/api/capabilities/${id}`, { headers: auth })).status, 200);
-    assert.equal((await ctx.app.request('/api/capabilities/missing', { headers: auth })).status, 404);
+    assert.equal((await request(ctx.app,`/api/capabilities/${id}`, { headers: auth })).status, 200);
+    assert.equal((await request(ctx.app,'/api/capabilities/missing', { headers: auth })).status, 404);
 
-    const approved = await ctx.app.request(`/api/approve/${id}`, {
+    for (const file of ['plan.md', 'evidence.json', 'builds.json', 'logs.txt', 'commit.bundle']) {
+      assert.equal((await request(ctx.app, `/api/artifacts/${id}/${file}`, { headers: auth })).status, 200, file);
+    }
+    const builds = await (await request(ctx.app, `/api/artifacts/${id}/builds.json`, { headers: auth })).json();
+    assert.equal(builds.capability, id);
+    assert.equal(Array.isArray(builds.verification.commands), true);
+
+    const approved = await request(ctx.app,`/api/approve/${id}`, {
       method: 'POST', headers: { ...auth, 'x-actor': 'alice' }, body: '{}',
     });
     assert.equal(approved.status, 200);
     assert.equal((await approved.json()).state, 'PR_APPROVED');
 
-    const submitted = await ctx.app.request(`/api/submit-approved/${id}`, { method: 'POST', headers: auth, body: '{}' });
+    const submitted = await request(ctx.app,`/api/submit-approved/${id}`, { method: 'POST', headers: auth, body: '{}' });
     assert.equal(submitted.status, 200);
     const plan = await submitted.json();
     assert.equal(plan.applied, false);
@@ -138,9 +170,9 @@ test('API runs the pipeline and drives the durable approval and submit gates', a
     assert.deepEqual(plan.pr.argv.slice(0, 3), ['gh', 'pr', 'create']);
     assert.equal(plan.chain.canPush, true);
 
-    assert.equal((await ctx.app.request(`/api/repoint/${id}`, { method: 'POST', headers: auth, body: '{}' })).status, 200);
-    assert.equal((await ctx.app.request(`/api/retry/${id}`, { method: 'POST', headers: auth, body: '{}' })).status, 400);
-    assert.equal((await (await ctx.app.request('/api/audit', { headers: auth })).json()).audit.length > 0, true);
+    assert.equal((await request(ctx.app,`/api/repoint/${id}`, { method: 'POST', headers: auth, body: '{}' })).status, 200);
+    assert.equal((await request(ctx.app,`/api/retry/${id}`, { method: 'POST', headers: auth, body: '{}' })).status, 400);
+    assert.equal((await (await request(ctx.app,'/api/audit', { headers: auth })).json()).audit.length > 0, true);
     assert.equal((await new StateStore(ctx.storePath)).verifyAudit(), true);
   } finally {
     rmSync(ctx.fixture.root, { recursive: true, force: true });

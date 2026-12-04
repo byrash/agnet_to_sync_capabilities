@@ -35,8 +35,7 @@ function validateConfig() {
   console.log(JSON.stringify({
     ok: true, source, profileId: profile.id, fingerprint,
     roles: Object.keys(roles), roleSnapshot: roleSnapshot(roles),
-    llmConfigured, dindEnabled: profile.dind?.enabled === true,
-    devSelfSync: selfSync(profile, root),
+    llmConfigured, devSelfSync: selfSync(profile, root),
   }, null, 2));
 }
 
@@ -75,7 +74,8 @@ async function main() {
       return;
     case 'repoint':
       console.log(JSON.stringify(repointCapability({
-        storePath: storePath(), capability: target, apply: flag('--apply'),
+        storePath: storePath(), profilePath: profilePath(), capability: target,
+        apply: flag('--apply'), root,
       }), null, 2));
       return;
     case 'retry-capability':

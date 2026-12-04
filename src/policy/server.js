@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { validateToolCall } from '../kernel.js';
+import { validateToolCall } from './kernel.js';
 
 const port = Number(process.env.PORT ?? 8081);
 const token = process.env.CONTROL_TOKEN ?? '';

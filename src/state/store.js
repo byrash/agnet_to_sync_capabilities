@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 4;
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const EVIDENCE_FIELDS = new Set(['evidence', 'builds', 'logs', 'diffRef']);
 const HOST_ROLES = new Set(['host', 'verifier']);
@@ -19,10 +19,35 @@ export class StateStore {
       CREATE TABLE IF NOT EXISTS capabilities (id TEXT PRIMARY KEY, state TEXT NOT NULL, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS approvals (id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS messages (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, capability TEXT NOT NULL,
+        channel TEXT NOT NULL, from_role TEXT NOT NULL, to_role TEXT NOT NULL,
+        kind TEXT NOT NULL, payload TEXT NOT NULL, at TEXT NOT NULL, hash TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS agent_registry (role TEXT PRIMARY KEY, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS agent_tokens (role TEXT PRIMARY KEY, token_hash TEXT NOT NULL, at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS prs (capability TEXT PRIMARY KEY, state TEXT NOT NULL, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS checkpoints (capability TEXT PRIMARY KEY, state TEXT NOT NULL, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS mutation_intents (id TEXT PRIMARY KEY, state TEXT NOT NULL, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, capability TEXT NOT NULL,
+        trace_id TEXT NOT NULL, span_id TEXT NOT NULL, parent_span_id TEXT,
+        level TEXT NOT NULL, event TEXT NOT NULL, payload TEXT NOT NULL,
+        duration_ms INTEGER, at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS agent_calls (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, capability TEXT NOT NULL,
+        role TEXT NOT NULL, model TEXT, tokens INTEGER NOT NULL, request_hash TEXT,
+        response_hash TEXT, system_prompt TEXT, user_payload TEXT,
+        duration_ms INTEGER, at TEXT NOT NULL
+      );
     `);
     const version = Number(this.db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()?.value ?? 0);
     if (version > SCHEMA_VERSION) throw new Error(`state schema ${version} is newer than this factory supports`);
-    if (version === 0) this.db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
+    if (version < SCHEMA_VERSION) {
+      this.db.prepare(`INSERT INTO meta (key, value) VALUES ('schema_version', ?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(String(SCHEMA_VERSION));
+    }
     this.data = this.#load();
   }
 
@@ -34,7 +59,27 @@ export class StateStore {
       this.db.prepare('SELECT id, json FROM approvals').all().map((row) => [row.id, JSON.parse(row.json)]),
     );
     const audit = this.db.prepare('SELECT json FROM audit ORDER BY seq').all().map((row) => JSON.parse(row.json));
-    return { version: SCHEMA_VERSION, capabilities, approvals, audit };
+    const messages = this.db.prepare('SELECT * FROM messages ORDER BY seq').all().map((row) => ({
+      runId: row.run_id, capability: row.capability, channel: row.channel,
+      from: row.from_role, to: row.to_role, kind: row.kind,
+      payload: JSON.parse(row.payload), at: row.at, hash: row.hash,
+    }));
+    const agentRegistry = Object.fromEntries(
+      this.db.prepare('SELECT role, json FROM agent_registry').all().map((row) => [row.role, JSON.parse(row.json)]),
+    );
+    const agentTokens = Object.fromEntries(
+      this.db.prepare('SELECT role, token_hash FROM agent_tokens').all().map((row) => [row.role, row.token_hash]),
+    );
+    const table = (name) => Object.fromEntries(
+      this.db.prepare(`SELECT ${name === 'mutation_intents' ? 'id' : 'capability'}, json FROM ${name}`).all()
+        .map((row) => [row[name === 'mutation_intents' ? 'id' : 'capability'], JSON.parse(row.json)]),
+    );
+    return {
+      version: SCHEMA_VERSION, capabilities, approvals, audit, messages, agentRegistry, agentTokens,
+      prs: table('prs'), checkpoints: table('checkpoints'), mutationIntents: table('mutation_intents'),
+      events: this.db.prepare('SELECT * FROM events ORDER BY seq').all(),
+      agentCalls: this.db.prepare('SELECT * FROM agent_calls ORDER BY seq').all(),
+    };
   }
 
   save() {
@@ -43,12 +88,49 @@ export class StateStore {
     const approval = this.db.prepare(`INSERT INTO approvals (id, json) VALUES (?, ?)
       ON CONFLICT(id) DO UPDATE SET json=excluded.json`);
     const audit = this.db.prepare('INSERT INTO audit (hash, json) VALUES (?, ?)');
+    const message = this.db.prepare(`INSERT INTO messages
+      (run_id, capability, channel, from_role, to_role, kind, payload, at, hash)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const agent = this.db.prepare('INSERT INTO agent_registry (role, json) VALUES (?, ?) ON CONFLICT(role) DO UPDATE SET json=excluded.json');
+    const token = this.db.prepare('INSERT INTO agent_tokens (role, token_hash, at) VALUES (?, ?, ?) ON CONFLICT(role) DO UPDATE SET token_hash=excluded.token_hash, at=excluded.at');
+    const upsert = (table, key) => this.db.prepare(`INSERT INTO ${table} (${key}, state, json) VALUES (?, ?, ?)
+      ON CONFLICT(${key}) DO UPDATE SET state=excluded.state, json=excluded.json`);
+    const pr = upsert('prs', 'capability');
+    const checkpoint = upsert('checkpoints', 'capability');
+    const intent = upsert('mutation_intents', 'id');
+    const event = this.db.prepare(`INSERT INTO events
+      (run_id, capability, trace_id, span_id, parent_span_id, level, event, payload, duration_ms, at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const call = this.db.prepare(`INSERT INTO agent_calls
+      (seq, run_id, capability, role, model, tokens, request_hash, response_hash, system_prompt, user_payload, duration_ms, at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(seq) DO UPDATE SET tokens=excluded.tokens, response_hash=excluded.response_hash,
+        system_prompt=excluded.system_prompt, user_payload=excluded.user_payload, duration_ms=excluded.duration_ms`);
     const persisted = this.db.prepare('SELECT COUNT(*) AS n FROM audit').get().n;
+    const persistedMessages = this.db.prepare('SELECT COUNT(*) AS n FROM messages').get().n;
+    const persistedEvents = this.db.prepare('SELECT COUNT(*) AS n FROM events').get().n;
     this.db.exec('BEGIN IMMEDIATE');
     try {
       for (const item of Object.values(this.data.capabilities)) cap.run(item.id, item.state, JSON.stringify(item));
       for (const [id, item] of Object.entries(this.data.approvals)) approval.run(id, JSON.stringify(item));
       for (const entry of this.data.audit.slice(persisted)) audit.run(entry.hash, JSON.stringify(entry));
+      for (const item of this.data.messages.slice(persistedMessages)) {
+        message.run(item.runId, item.capability, item.channel, item.from, item.to, item.kind,
+          JSON.stringify(item.payload), item.at, item.hash);
+      }
+      for (const [role, item] of Object.entries(this.data.agentRegistry)) agent.run(role, JSON.stringify(item));
+      for (const [role, tokenHash] of Object.entries(this.data.agentTokens)) token.run(role, tokenHash, new Date().toISOString());
+      for (const [id, item] of Object.entries(this.data.prs)) pr.run(id, item.state ?? 'open', JSON.stringify(item));
+      for (const [id, item] of Object.entries(this.data.checkpoints)) checkpoint.run(id, item.state ?? 'unknown', JSON.stringify(item));
+      for (const [id, item] of Object.entries(this.data.mutationIntents)) intent.run(id, item.state ?? 'pending', JSON.stringify(item));
+      for (const item of this.data.events.slice(persistedEvents)) {
+        event.run(item.run_id, item.capability, item.trace_id, item.span_id, item.parent_span_id,
+          item.level, item.event, JSON.stringify(item.payload ?? {}), item.duration_ms ?? null, item.at);
+      }
+      for (const item of this.data.agentCalls) {
+        call.run(item.seq, item.run_id, item.capability, item.role, item.model, item.tokens,
+          item.request_hash, item.response_hash, item.system_prompt, item.user_payload, item.duration_ms ?? null, item.at);
+      }
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');
@@ -105,6 +187,114 @@ export class StateStore {
     this.data.capabilities[id] = cap;
     this.appendAudit({ action: 'capability', capability: id, patch }, role);
     return cap;
+  }
+
+  emit({ runId, capability, traceId, spanId, parentSpanId = null, level = 'info', event, payload = {}, durationMs = null }) {
+    const record = {
+      run_id: runId, capability, trace_id: traceId, span_id: spanId,
+      parent_span_id: parentSpanId, level, event, payload,
+      duration_ms: durationMs, at: new Date().toISOString(),
+    };
+    this.data.events.push(record);
+    this.save();
+    return record;
+  }
+
+  listEvents({ runId, capability, limit = 500 } = {}) {
+    return this.data.events.filter((item) =>
+      (!runId || item.run_id === runId) && (!capability || item.capability === capability)).slice(-limit);
+  }
+
+  recordCall({ runId, capability, role, model, tokens, requestHash, responseHash, systemPrompt = null, userPayload = null, durationMs = null }) {
+    const record = {
+      seq: (this.data.agentCalls.at(-1)?.seq ?? 0) + 1,
+      run_id: runId, capability, role, model, tokens: tokens ?? 0,
+      request_hash: requestHash, response_hash: responseHash,
+      system_prompt: systemPrompt, user_payload: userPayload,
+      duration_ms: durationMs, at: new Date().toISOString(),
+    };
+    this.data.agentCalls.push(record);
+    this.save();
+    return record;
+  }
+
+  listCalls({ runId, capability, limit = 500 } = {}) {
+    return this.data.agentCalls.filter((item) =>
+      (!runId || item.run_id === runId) && (!capability || item.capability === capability)).slice(-limit);
+  }
+
+  updateCall(seq, patch) {
+    const index = this.data.agentCalls.findIndex((item) => item.seq === seq);
+    if (index === -1) return null;
+    const columns = {
+      responseHash: 'response_hash', requestHash: 'request_hash', durationMs: 'duration_ms',
+      systemPrompt: 'system_prompt', userPayload: 'user_payload',
+    };
+    for (const [key, value] of Object.entries(patch)) {
+      this.data.agentCalls[index][columns[key] ?? key] = value;
+    }
+    this.save();
+    return this.data.agentCalls[index];
+  }
+
+  upsertPR(capability, record) {
+    const current = this.data.prs[capability] ?? {};
+    const next = { ...current, ...record, capability };
+    this.data.prs[capability] = next;
+    this.appendAudit({ action: 'pr-upsert', capability, state: next.state, number: next.number });
+    this.save();
+    return next;
+  }
+
+  setCheckpoint(capability, state, payload = {}) {
+    this.data.checkpoints[capability] = { capability, state, ...payload, at: new Date().toISOString() };
+    this.save();
+    return this.data.checkpoints[capability];
+  }
+
+  setIntent(id, record) {
+    this.data.mutationIntents[id] = { id, ...record, at: new Date().toISOString() };
+    this.save();
+    return this.data.mutationIntents[id];
+  }
+
+  postMessage({ runId, capability, channel = 'pipeline', from, to, kind, payload }, role) {
+    if (!role || typeof role !== 'string') throw new Error('messages require a posting role');
+    if (!capability || typeof capability !== 'string') throw new Error('messages require a capability');
+    if (from !== role) throw new Error('an agent may only post as itself');
+    const record = {
+      runId, capability, channel, from, to, kind,
+      payload, at: new Date().toISOString(),
+    };
+    record.hash = hash(JSON.stringify(record));
+    this.data.messages.push(record);
+    this.appendAudit({ action: 'message', capability, channel, from, to, messageHash: record.hash }, role);
+    this.save();
+    return record;
+  }
+
+  listMessages({ runId, capability, channel, to } = {}) {
+    return this.data.messages.filter((message) =>
+      (!runId || message.runId === runId)
+      && (!capability || message.capability === capability)
+      && (!channel || message.channel === channel)
+      && (!to || message.to === to));
+  }
+
+  registerAgent(role, { configHash, modelRef, tools = [] }) {
+    if (!role || !configHash) throw new Error('agent registration requires a role and config hash');
+    this.data.agentRegistry[role] = { role, configHash, modelRef, tools, at: new Date().toISOString() };
+    this.appendAudit({ action: 'agent-registered', role, configHash });
+    this.save();
+    return this.data.agentRegistry[role];
+  }
+
+  issueAgentToken(role, token) {
+    if (!role || !token) throw new Error('agent token requires a role and token');
+    this.data.agentTokens[role] = hash(token);
+    this.appendAudit({ action: 'agent-token-issued', role });
+    this.save();
+    return this.data.agentTokens[role];
   }
 
   revokeApproval(id) {

@@ -32,12 +32,30 @@ export class GitHubAdapter {
     return result.stdout;
   }
 
-  listOwnOpenPRs() {
+  // Execute an argv plan produced by pushPlan/createDraftPR. No shell strings.
+  run(argv, { cwd } = {}) {
+    if (!Array.isArray(argv) || !argv.length) throw new Error('invalid argv plan');
+    const [binary, ...args] = argv;
+    if (!['git', 'gh'].includes(binary)) throw new Error(`binary ${binary} is not allowed`);
+    const result = this.exec(binary, args, {
+      cwd, encoding: 'utf8', shell: false,
+      env: { ...process.env, GH_TOKEN: this.token, GH_CONFIG_DIR: '', GIT_TERMINAL_PROMPT: '0' },
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`${binary} ${args.join(' ')} failed: ${result.stderr?.trim()}`);
+    return result.stdout ?? '';
+  }
+
+  listOwnPRs(state = 'open') {
     const output = this.gh([
-      'pr', 'list', '--state', 'open', '--label', this.label,
+      'pr', 'list', '--state', state, '--label', this.label,
       '--json', 'number,url,headRefName,headRefOid,baseRefName',
     ]);
     return JSON.parse(output).filter((pr) => String(pr.headRefName).startsWith(this.prefix));
+  }
+
+  listOwnOpenPRs() {
+    return this.listOwnPRs('open');
   }
 
   pushPlan({ branch, headSha, recordedRemoteSha }) {

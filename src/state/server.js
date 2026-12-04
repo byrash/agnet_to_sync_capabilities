@@ -45,5 +45,21 @@ http.createServer(async (request, response) => {
     store.save();
     return send(response, 200, { capability: cap });
   }
+  if (request.method === 'GET' && path === '/messages') {
+    const url = new URL(request.url, 'http://localhost');
+    return send(response, 200, { messages: store.listMessages({
+      runId: url.searchParams.get('runId') ?? undefined,
+      capability: url.searchParams.get('capability') ?? undefined,
+      channel: url.searchParams.get('channel') ?? undefined,
+    }) });
+  }
+  if (request.method === 'POST' && path === '/messages') {
+    if (role !== 'executor') return send(response, 403, { error: 'executor token required' });
+    const body = await readBody(request);
+    return send(response, 200, { message: store.postMessage(body, role) });
+  }
+  if (request.method === 'GET' && path === '/agents') {
+    return send(response, 200, { registry: store.data.agentRegistry, tokens: Object.keys(store.data.agentTokens) });
+  }
   return send(response, 404, { error: 'not found' });
 }).listen(port, '0.0.0.0', () => console.log(`state-service listening on ${port}`));

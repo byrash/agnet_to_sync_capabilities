@@ -36,12 +36,22 @@ export const api = {
   approve: (id, actor) => request(`/api/approve/${encodeURIComponent(id)}`, {
     method: 'POST', headers: { 'x-actor': actor ?? 'human' }, body: '{}',
   }),
-  submit: (id) => request(`/api/submit-approved/${encodeURIComponent(id)}`, { method: 'POST', body: '{}' }),
-  repoint: (id) => request(`/api/repoint/${encodeURIComponent(id)}`, { method: 'POST', body: '{}' }),
+  submit: (id, apply = false) => request(`/api/submit-approved/${encodeURIComponent(id)}${apply ? '?apply=1' : ''}`, { method: 'POST', body: '{}' }),
+  repoint: (id, apply = false) => request(`/api/repoint/${encodeURIComponent(id)}${apply ? '?apply=1' : ''}`, { method: 'POST', body: '{}' }),
   decide: (id, decision) => request(`/api/decide/${encodeURIComponent(id)}`, {
     method: 'POST', body: JSON.stringify({ decision }),
   }),
   retry: (id) => request(`/api/retry/${encodeURIComponent(id)}`, { method: 'POST', body: '{}' }),
   audit: () => request('/api/audit'),
+  messages: (capability) => request(`/api/messages${capability ? `?capability=${encodeURIComponent(capability)}` : ''}`),
+  agents: () => request('/api/agents'),
+  events: (capability) => request(`/api/events${capability ? `?capability=${encodeURIComponent(capability)}` : ''}`),
+  calls: (capability) => request(`/api/calls${capability ? `?capability=${encodeURIComponent(capability)}` : ''}`),
+  observability: () => request('/api/observability'),
   artifactUrl: (id, file) => `/api/artifacts/${encodeURIComponent(id)}/${encodeURIComponent(file)}`,
+  artifactText: async (id, file) => {
+    const response = await fetch(api.artifactUrl(id, file), { headers: { authorization: `Bearer ${TOKEN}` } });
+    if (!response.ok) throw new Error(`artifact ${file} unavailable`);
+    return response.text();
+  },
 };

@@ -46,3 +46,28 @@ test('multi-agent pipeline reaches a signed, verified approval gate', async () =
     rmSync(fixture.root, { recursive: true, force: true });
   }
 });
+
+test('typed-tool builder path reaches the same approval gate', async () => {
+  const fixture = makeFixture();
+  try {
+    const factory = join(fixture.root, 'factory');
+    mkdirSync(join(factory, 'config'), { recursive: true });
+    const profile = JSON.parse(readFileSync(exampleProfile, 'utf8'));
+    Object.assign(profile, {
+      oss_path: fixture.origin, private_path: fixture.origin,
+      cursor: fixture.baseSha, discovery_ref: 'refs/heads/feature',
+      private_capabilities: exampleManifest, build: { mode: 'typed' },
+    });
+    const profilePath = join(factory, 'config/profile.json');
+    writeFileSync(profilePath, JSON.stringify(profile));
+    const storePath = join(fixture.root, 'typed-state.sqlite');
+
+    const summary = await run({ profilePath, storePath, router: new OfflineRouter(), limit: 1 });
+    assert.equal(summary.results[0].state, 'AWAITING_APPROVAL');
+    const cap = new StateStore(storePath).capability(summary.results[0].id);
+    assert.equal(cap.verification.ok, true);
+    assert.equal(existsSync(cap.bundle), true);
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});

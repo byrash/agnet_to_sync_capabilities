@@ -58,7 +58,7 @@ test('typed tools reject path escapes, unknown capabilities and protected paths'
   try {
     executeTool({ tool: 'clone_seed', args: { seed: 'seed.bundle', base_ref: ctx.baseRef } }, ctx.ctx);
     assert.throws(() => executeTool({ tool: 'read_file', args: { path: '../../etc/passwd' } }, ctx.ctx), ToolRejected);
-    assert.throws(() => executeTool({ tool: 'post_evidence', args: {} }, { ...ctx.ctx, capability: 'other-cap' }), ToolRejected);
+    assert.throws(() => executeTool({ tool: 'post_evidence', args: { capability: 'other-cap' } }, ctx.ctx), ToolRejected);
     assert.throws(() => executeTool({ tool: 'apply_patch', args: { patch_ref: 'patch.diff', changedPaths: ['cli/a.ts'] } }, ctx.ctx), /protected paths/);
     assert.throws(() => executeTool({ tool: 'run_verification', args: { commands: ['rm -rf /'] } }, ctx.ctx), /command is not in the allowlist/);
   } finally {

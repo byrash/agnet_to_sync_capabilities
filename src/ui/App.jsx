@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ReactFlow, Background, Controls } from '@xyflow/react';
 import { api } from './api.js';
 
-const TABS = ['Overview', 'Config', 'Capabilities', 'Graph', 'Decisions', 'Approvals', 'Repoint', 'Agents', 'Audit'];
+const TABS = ['Overview', 'Config', 'Capabilities', 'Graph', 'Decisions', 'Approvals', 'Repoint', 'Agents', 'Messages', 'Observability', 'Audit'];
 const WAIT_STATES = new Set(['AWAITING_DECISION', 'BLOCKED', 'PARENT_CLOSED', 'AWAITING_APPROVAL']);
 
 function Badge({ state }) {
@@ -29,6 +29,13 @@ export default function App() {
   const [capabilities, setCapabilities] = useState([]);
   const [roles, setRoles] = useState([]);
   const [audit, setAudit] = useState([]);
+  const [messages, setMessages] = useState([]);
+  const [agents, setAgents] = useState({ registry: {}, tokens: [] });
+  const [metrics, setMetrics] = useState(null);
+  const [events, setEvents] = useState([]);
+  const [calls, setCalls] = useState([]);
+  const [buildLogs, setBuildLogs] = useState('');
+  const [buildReport, setBuildReport] = useState(null);
   const [form, setForm] = useState(null);
   const [selected, setSelected] = useState(null);
   const [error, setError] = useState('');
@@ -44,13 +51,20 @@ export default function App() {
   const [submitPlans, setSubmitPlans] = useState({});
 
   const refresh = useCallback(async () => {
-    const [c, s, caps, r, a] = await Promise.all([
-      api.config(), api.status(), api.capabilities(), api.roles(), api.audit(),
+    const [c, s, caps, r, a, m, g, obs, ev, cl] = await Promise.all([
+      api.config(), api.status(), api.capabilities(), api.roles(), api.audit(), api.messages(), api.agents(),
+      api.observability(), api.events(), api.calls(),
     ]);
     setConfig(c); setStatus(s); setCapabilities(caps.capabilities); setRoles(r.roles); setAudit(a.audit);
+    setMessages(m.messages); setAgents(g); setMetrics(obs); setEvents(ev.events); setCalls(cl.calls);
   }, []);
 
   useEffect(() => { refresh().catch((e) => setError(e.message)); }, [refresh]);
+  useEffect(() => {
+    if (tab !== 'Observability') return undefined;
+    const timer = setInterval(() => refresh().catch(() => {}), 3000);
+    return () => clearInterval(timer);
+  }, [tab, refresh]);
   useEffect(() => {
     if (!config?.profile) return;
     const p = config.profile;
@@ -60,6 +74,7 @@ export default function App() {
       commit_signing: p.commit_signing ?? 'none', signing_key_ref: p.signing_key_ref ?? '',
       gateway: p.llm?.gateway ?? '', model: p.llm?.model ?? '',
       authorization: p.llm?.headers?.authorization ?? '',
+      capturePrompts: p.data_governance?.capture_prompts === true,
       raw: JSON.stringify(p, null, 2),
     });
   }, [config]);
@@ -69,6 +84,12 @@ export default function App() {
     try { await fn(); await refresh(); } catch (e) { setError(e.message); } finally { setBusy(false); }
   };
 
+  const loadBuildLogs = () => act(async () => {
+    if (!selected) throw new Error('Select a capability in the Capabilities tab first');
+    setBuildLogs(await api.artifactText(selected, 'logs.txt'));
+    setBuildReport(JSON.parse(await api.artifactText(selected, 'builds.json')));
+  });
+
   const saveConfig = () => act(async () => {
     const base = JSON.parse(form.raw);
     Object.assign(base, {
@@ -76,6 +97,7 @@ export default function App() {
       default_branch: form.default_branch, cursor: form.cursor, discovery_ref: form.discovery_ref,
       commit_signing: form.commit_signing, signing_key_ref: form.signing_key_ref,
       llm: { ...base.llm, gateway: form.gateway, model: form.model, headers: { ...base.llm?.headers, authorization: form.authorization } },
+      data_governance: { ...base.data_governance, capture_prompts: form.capturePrompts },
     });
     await api.saveConfig(base);
   });
@@ -140,6 +162,8 @@ export default function App() {
           ['gateway', 'Bedrock proxy URL'], ['model', 'Gateway model ID'], ['authorization', 'Authorization header (${ENV_VAR})']]
           .map(([key, label]) => <label key={key} className="text-xs">{label}<input className="input" value={form[key] ?? ''} onChange={(e) => setForm({ ...form, [key]: e.target.value })} /></label>)}
       </div>
+      <label className="flex items-center gap-2 mt-3 text-xs"><input type="checkbox" checked={form.capturePrompts} onChange={(e) => setForm({ ...form, capturePrompts: e.target.checked })} />
+        Capture prompts sent to the model (redacted, stored in SQLite — may contain private code)</label>
       <label className="block mt-3 text-xs">Full profile (advanced fields — secrets must stay as ${'{ENV_VAR}'} references)
         <textarea className="textarea mt-1" value={form.raw} onChange={(e) => setForm({ ...form, raw: e.target.value })} /></label>
       <div className="flex gap-2 mt-3"><button className="btn" disabled={busy} onClick={saveConfig}>Save configuration</button>
@@ -198,7 +222,10 @@ export default function App() {
           {c.state === 'PR_APPROVED' && <><button className="btn btn-secondary" disabled={busy} onClick={() => act(async () => {
             const plan = await api.submit(c.id);
             setSubmitPlans((p) => ({ ...p, [c.id]: plan }));
-          })}>Preview submit plan</button><button className="btn btn-danger" disabled={busy} onClick={() => act(() => api.retry(c.id))}>Revoke / retry</button></>}
+          })}>Preview submit plan</button><button className="btn btn-danger" disabled={busy} onClick={() => act(async () => {
+            const result = await api.submit(c.id, true);
+            setSubmitPlans((p) => ({ ...p, [c.id]: result }));
+          })}>Apply push + PR</button><button className="btn btn-danger" disabled={busy} onClick={() => act(() => api.retry(c.id))}>Revoke / retry</button></>}
         </div>
         {submitPlans[c.id] && <Json value={submitPlans[c.id]} />}
       </Panel>)}</div>}
@@ -207,7 +234,8 @@ export default function App() {
       <div className="flex gap-2"><select className="input" value={repointParent} onChange={(e) => setRepointParent(e.target.value)}>
         <option value="">Select merged parent capability</option>
         {capabilities.map((c) => <option key={c.id} value={c.id}>{c.id}</option>)}
-      </select><button className="btn" disabled={!repointParent || busy} onClick={() => act(async () => setRepointPlan(await api.repoint(repointParent)))}>Plan repoint</button></div>
+      </select><button className="btn" disabled={!repointParent || busy} onClick={() => act(async () => setRepointPlan(await api.repoint(repointParent)))}>Plan repoint</button>
+        <button className="btn btn-danger" disabled={!repointParent || busy} onClick={() => act(async () => setRepointPlan(await api.repoint(repointParent, true)))}>Apply base edits</button></div>
       {repointPlan && <Json value={repointPlan} />}
     </Panel>}
 
@@ -217,6 +245,59 @@ export default function App() {
         <div className="mt-2"><h3 className="text-xs font-semibold">Prompt</h3><Json value={r.prompt} /><h3 className="text-xs font-semibold">Schema</h3><Json value={r.schema} /></div>
       </details>)}</div>
     </Panel>}
+
+    {tab === 'Messages' && <div className="grid md:grid-cols-2 gap-4">
+      <Panel title="Agent coordination channel (SQLite)">
+        <table className="w-full text-xs"><thead><tr className="text-left muted"><th className="py-1">Time</th><th>Capability</th><th>From → To</th><th>Kind</th></tr></thead>
+          <tbody>{messages.slice().reverse().map((m, i) => <tr key={i} className="border-t border-slate-800">
+            <td className="py-1 mono">{m.at?.slice(11, 23)}</td><td className="mono">{m.capability}</td>
+            <td>{m.from} → {m.to}</td><td>{m.kind}</td>
+          </tr>)}</tbody></table>
+        {messages.length === 0 && <p className="muted text-sm mt-2">No messages yet — run the pipeline to see agents coordinate.</p>}
+      </Panel>
+      <Panel title="Agent registry">
+        <Json value={agents} />
+      </Panel>
+      <div className="md:col-span-2"><Panel title="Message payloads and hashes"><Json value={messages} /></Panel></div>
+    </div>}
+
+    {tab === 'Observability' && <div className="grid gap-4">
+      <Panel title="Live trace and token metrics" action={<button className="btn btn-secondary" disabled={busy} onClick={() => act(refresh)}>Refresh</button>}>
+        <div className="flex flex-wrap gap-2 text-xs">
+          <span className="badge">trace {metrics?.traceId?.slice(0, 12) ?? '—'}</span>
+          <span className="badge">{metrics?.events ?? 0} spans</span>
+          <span className="badge">{metrics?.calls ?? 0} agent calls</span>
+          <span className="badge">{metrics?.tokens ?? 0} tokens</span>
+          <span className="badge">budget {metrics?.budget ?? 'unset'}</span>
+          <span className="badge">audit {metrics?.auditValid ? 'valid' : 'BROKEN'}</span>
+          <span className="badge">prompt capture {metrics?.capturePrompts ? 'ON' : 'off'}</span>
+        </div>
+        <div className="mt-2 mono text-xs">Calls by role: {JSON.stringify(metrics?.byRole ?? {})}</div>
+        {!metrics?.capturePrompts && <p className="muted text-xs mt-2">Payload capture is off: only hashes, model, tokens and timing are stored. Enable it in Config to inspect what was sent to the model.</p>}
+      </Panel>
+      <Panel title="Trace timeline">
+        <table className="w-full text-xs"><thead><tr className="text-left muted"><th className="py-1">Time</th><th>Capability</th><th>Event</th><th>Level</th><th>ms</th></tr></thead>
+          <tbody>{events.slice().reverse().slice(0, 200).map((e) => <tr key={e.span_id} className="border-t border-slate-800">
+            <td className="py-1 mono">{e.at?.slice(11, 23)}</td><td className="mono">{e.capability ?? 'run'}</td>
+            <td>{e.event} <span className="muted mono">{JSON.stringify(e.payload).slice(0, 120)}</span></td>
+            <td><span className={`badge ${e.level === 'error' ? 'badge-bad' : ''}`}>{e.level}</span></td><td>{e.duration_ms ?? '—'}</td>
+          </tr>)}</tbody></table>
+      </Panel>
+      <Panel title="Agent calls — model, tokens and payloads">
+        <div className="grid gap-2">{calls.slice().reverse().map((call, i) => <details key={i} className="card text-xs">
+          <summary className="cursor-pointer"><span className="mono">{call.capability}</span> · {call.role} · {call.model} · {call.tokens} tokens · {call.duration_ms}ms · {call.at?.slice(11, 23)}</summary>
+          <div className="mt-2"><h4 className="font-semibold">Request hash</h4><Json value={call.request_hash} />
+            <h4 className="font-semibold">System prompt (captured)</h4><Json value={call.system_prompt ?? 'not captured'} />
+            <h4 className="font-semibold">User payload sent to model (captured)</h4><Json value={call.user_payload ?? 'not captured'} />
+          </div>
+        </details>)}</div>
+      </Panel>
+      <Panel title="Build and verification logs" action={<button className="btn btn-secondary" disabled={busy || !selected} onClick={loadBuildLogs}>Load {selected ?? 'capability'}</button>}>
+        <p className="muted text-xs mb-2">Full command output is written to builds.json and logs.txt in the artifacts volume; select a capability in the Capabilities tab first.</p>
+        {buildReport && <Json value={buildReport} />}
+        <pre>{buildLogs || 'No build logs loaded.'}</pre>
+      </Panel>
+    </div>}
 
     {tab === 'Audit' && <Panel title="Append-only audit hash chain and decision log">
       <Json value={audit} />
