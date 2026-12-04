@@ -43,7 +43,9 @@
   "pr": {
     "branch_prefix": "calm-sync/",
     "label": "calm-sync",
-    "template": ".github/pull_request_template.md"
+    "template": ".github/pull_request_template.md",
+    "codeownersPath": ".github/CODEOWNERS",
+    "stackLink": false
   },
   "llm": {
     "protocol": "openai-chat",

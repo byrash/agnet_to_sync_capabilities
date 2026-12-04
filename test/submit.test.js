@@ -19,7 +19,10 @@ function setup() {
   Object.assign(profile, {
     oss_path: fixture.origin, private_path: fixture.origin,
     cursor: fixture.baseSha, private_capabilities: 'config/private-capabilities.example.json',
+    pr: { ...profile.pr, codeownersPath: '.github/CODEOWNERS', stackLink: false },
   });
+  mkdirSync(join(root, '.github'), { recursive: true });
+  writeFileSync(join(root, '.github/CODEOWNERS'), 'cli/ @alice @org/calm-team\n* @bob\n');
   const profilePath = join(root, 'config/profile.json');
   writeFileSync(profilePath, JSON.stringify(profile));
   const bundle = join(fixture.root, 'commit.bundle');
@@ -111,6 +114,27 @@ test('resume with an equal remote head skips the push and reuses the open PR', (
     assert.equal(result.pushed, false);
     assert.equal(result.pr.number, 7);
     assert.equal(new StateStore(storePath).capability('cap-abc12345').prNumber, 7);
+  } finally {
+    rmSync(ctx.fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('no CODEOWNERS match enters AWAITING_DECISION(REVIEWERS)', () => {
+  const ctx = setup();
+  try {
+    writeFileSync(join(ctx.root, '.github/CODEOWNERS'), 'docs/ @bob\n');
+    const storePath = join(ctx.fixture.root, 'state.sqlite');
+    const store = new StateStore(storePath);
+    setupCapability(ctx, store);
+    const result = applySubmission({
+      storePath, profilePath: ctx.profilePath, capability: 'cap-abc12345',
+      env, root: ctx.root, exec: fakeExec().exec, remoteOverride: ctx.fixture.origin,
+    });
+    assert.equal(result.state, 'AWAITING_DECISION');
+    const cap = new StateStore(storePath).capability('cap-abc12345');
+    assert.equal(cap.reason, 'REVIEWERS');
+    assert.equal(cap.returnState, 'PR_CREATED');
+    assert.equal(new StateStore(storePath).verifyAudit(), true);
   } finally {
     rmSync(ctx.fixture.root, { recursive: true, force: true });
   }

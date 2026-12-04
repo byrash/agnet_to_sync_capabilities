@@ -67,6 +67,28 @@ export class GitHubAdapter {
     return { argv: ['git', ...args], headSha };
   }
 
+  addReviewers(number, reviewers) {
+    if (!/^\d+$/.test(String(number))) throw new Error('invalid PR number');
+    const unique = [...new Set(reviewers)];
+    if (!unique.length) throw new Error('no reviewers to request');
+    for (const reviewer of unique) {
+      if (!/^@?[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(reviewer)) {
+        throw new Error(`invalid reviewer ${reviewer}`);
+      }
+    }
+    const argv = ['gh', 'pr', 'edit', String(number)];
+    for (const reviewer of unique) argv.push('--add-reviewer', reviewer.replace(/^@/, ''));
+    return argv;
+  }
+
+  linkStack(numbers) {
+    const list = [...new Set(numbers.map(Number))];
+    if (list.length < 2 || list.some((number) => !Number.isInteger(number) || number < 1)) {
+      throw new Error('a stack needs at least two valid PR numbers');
+    }
+    return ['gh', 'stack', 'link', ...list.map(String)];
+  }
+
   createDraftPR({ branch, base, title, bodyFile }) {
     if (!isArgvSafeBranch(branch)) throw new Error('invalid branch name');
     if (!/^[A-Za-z0-9._-]+$/.test(base)) throw new Error('invalid base branch');
