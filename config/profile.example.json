@@ -6,6 +6,7 @@
   "private_remote": "https://github.com/finos/architecture-as-code.git",
   "default_branch": "main",
   "discovery_ref": "HEAD",
+  "discovery": { "source": "git", "repo": "finos/architecture-as-code" },
   "last_shared_oss_sha": "",
   "cursor": "",
   "private_capabilities": "config/private-capabilities.example.json",

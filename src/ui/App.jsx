@@ -71,6 +71,8 @@ export default function App() {
     setForm({
       oss_path: p.oss_path, private_path: p.private_path, private_remote: p.private_remote,
       default_branch: p.default_branch, cursor: p.cursor ?? '', discovery_ref: p.discovery_ref ?? 'HEAD',
+      discoverySource: p.discovery?.source ?? 'git', discoveryRepo: p.discovery?.repo ?? '',
+      discoverySince: p.discovery?.since ?? '',
       commit_signing: p.commit_signing ?? 'none', signing_key_ref: p.signing_key_ref ?? '',
       gateway: p.llm?.gateway ?? '', model: p.llm?.model ?? '',
       authorization: p.llm?.headers?.authorization ?? '',
@@ -98,6 +100,10 @@ export default function App() {
       commit_signing: form.commit_signing, signing_key_ref: form.signing_key_ref,
       llm: { ...base.llm, gateway: form.gateway, model: form.model, headers: { ...base.llm?.headers, authorization: form.authorization } },
       data_governance: { ...base.data_governance, capture_prompts: form.capturePrompts },
+      discovery: {
+        ...base.discovery, source: form.discoverySource, repo: form.discoveryRepo,
+        since: form.discoverySince,
+      },
     });
     await api.saveConfig(base);
   });
@@ -158,6 +164,8 @@ export default function App() {
       <div className="grid md:grid-cols-2 gap-3">
         {[['oss_path', 'OSS repository path'], ['private_path', 'Private repository path'], ['private_remote', 'Private HTTPS remote'],
           ['default_branch', 'Default branch'], ['cursor', 'Cursor (last OSS SHA)'], ['discovery_ref', 'Discovery ref'],
+          ['discoverySource', 'Discovery source (git|github)'], ['discoveryRepo', 'GitHub repo (owner/name)'],
+          ['discoverySince', 'Backfill since (ISO date, optional)'],
           ['commit_signing', 'Commit signing (none|tip|all)'], ['signing_key_ref', 'Signing key ref (${ENV_VAR})'],
           ['gateway', 'Bedrock proxy URL'], ['model', 'Gateway model ID'], ['authorization', 'Authorization header (${ENV_VAR})']]
           .map(([key, label]) => <label key={key} className="text-xs">{label}<input className="input" value={form[key] ?? ''} onChange={(e) => setForm({ ...form, [key]: e.target.value })} /></label>)}

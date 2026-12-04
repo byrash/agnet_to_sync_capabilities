@@ -83,10 +83,16 @@ Build and verification logs are written per capability to `.state/artifacts/<cap
 
 The token is **supplied** (env var or the UI's provider-token field, sent as `X-Provider-Token` for one run). It is never read from a Claude config file, written to the profile, persisted, or hashed into the fingerprint. Literal secrets in config fields are rejected; only `${ENV_VAR}` references are accepted. `src/llm/gateway-client.js` is the sole agent-side gateway caller.
 
+## Discovery sources
+
+`discovery.source` is `git` by default (local `git rev-list`, as in the fixture). Set it to `github` with `discovery.repo: "owner/name"` to enumerate merged PRs through the GitHub REST API with `per_page=100` Link pagination, `If-None-Match`/ETag conditional requests and secondary-limit backoff. Raw pull, commit, comment, review and review-comment snapshots carry URL, fetch time, ETag, hash and completeness flags; they are treated as data only.
+
+Landed-commit extraction follows §6.1: squash → one landed commit; merge commit → only non-merge PR commits, replayed onto the first parent and accepted only when the replay tree equals the landed merge tree; rebase-merge → complete one-to-one patch-id mapping against the first-parent range. Internal merges, tree mismatches, missing objects and ambiguous mappings fail closed to `EVIDENCE_INCOMPLETE`/contention instead of guessing a SHA. Multi-commit landings are cherry-picked in order and recorded in the `OSS-Commit` trailer.
+
 ## Still outside this implementation
 
 - Remote writes are implemented but gated: `submit-approved --apply` / the UI's "Apply push + PR" imports the signed bundle, asserts the approved SHA, fetches the base, enforces the absent/equal/lease/no-lease push matrix, pushes with `--force-with-lease`, records coordinates before PR creation and creates or reuses a draft PR. `repoint --apply` edits PR bases bottom-up only after every published level is approved. Both require `CALM_SYNC_ALLOW_REMOTE_WRITE=1` and a scoped `GH_TOKEN`; dry-run is the default. Tests use a local bare repo and a fake `gh`. Not implemented: `gh stack link`, CODEOWNERS reviewer routing, and repoints needing a commit rewrite (these stop for a human instead of force-pushing).
-- GitHub API discovery (pagination, ETag, completeness flags), squash/merge/rebase-merge extraction and backfill.
+- GitHub discovery is implemented with pagination, ETag, completeness flags and all three merge strategies; backfill is capped by `discovery.since` rather than the older fixed-50 default. Missing OSS objects from a fork still require the host to fetch them before extraction.
 - Real container builders: the typed tools work in-process and through MCP, but the builder/verifier images are placeholders (`REPLACE_WITH_IMAGE_DIGEST`).
 - Real private repo, scoped GitHub token and signing key. Current fixtures use `../architecture-as-code` for both OSS and private paths and `commit_signing: none`.
 - Full hardening from plan §13: audit anchoring, encryption at rest, dashboards/alerts, complete runbook and the external spikes 2/3/5/6/8.

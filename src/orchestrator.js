@@ -9,6 +9,8 @@ import { MessageBus } from './state/messages.js';
 import { GitHubAdapter } from './adapters/github.js';
 import { reconcileAtStart } from './orchestrator/reconcile.js';
 import { Trace } from './observability.js';
+import { GitHubDiscovery, evidenceToText } from './discovery/github.js';
+import { extractLanded } from './discovery/merge-strategy.js';
 import { buildDag } from './plan/dag.js';
 import { planCapability, reviewDiscovery, reviewPlan } from './plan/planner.js';
 import { classify } from './build/classifier.js';
@@ -79,6 +81,15 @@ async function processCapability({ capability, ctx }) {
       .map((item) => `$ ${item.command} (exit ${item.exitCode})\n${item.output}`).join('\n\n'));
     return dir;
   };
+
+  if (capability.extractionComplete === false) {
+    store.setCapability(capability.id, {
+      state: 'EVIDENCE_INCOMPLETE',
+      findings: [{ severity: 'blocker', message: capability.evidence?.extraction?.reason ?? 'incomplete OSS evidence' }],
+      evidence: capability.evidence,
+    }, 'host');
+    return { id: capability.id, state: 'EVIDENCE_INCOMPLETE' };
+  }
 
   const discovery = await reviewDiscovery({ capability, agents });
   trace.span(capability.id, 'discovery-review', { verdict: discovery.verdict });
@@ -170,6 +181,9 @@ async function processCapability({ capability, ctx }) {
       state: 'AWAITING_APPROVAL', plan, conflictClass: classification.conflictClass,
       baseSha, finalSha: built.finalSha, diffHash: built.diffHash,
       branch: built.branch, bundle, approval,
+      mergeStrategy: capability.mergeStrategy, prNumber: capability.prNumber,
+      evidence: capability.evidence, landedShas: capability.landedShas,
+      body: capability.body, subject: capability.subject,
       verification: { ok: true, hash: verification.hash, files: verification.files },
     }, 'verifier');
     store.data.approvals[capability.id] = approval;
@@ -182,7 +196,7 @@ async function processCapability({ capability, ctx }) {
   }
 }
 
-export async function run({ profilePath, storePath, env = process.env, router, limit }) {
+export async function run({ profilePath, storePath, env = process.env, router, limit, fetchImpl }) {
   const { profile, fingerprint } = loadProfile(profilePath, env);
   const roles = loadRoles();
   const roleHash = roleSnapshot(roles);
@@ -218,11 +232,47 @@ export async function run({ profilePath, storePath, env = process.env, router, l
     trace, store, capturePrompts: profile.data_governance?.capture_prompts === true,
   });
 
-  const capabilities = discover(repo, profile.cursor, profile.discovery_ref ?? 'HEAD').map((cap) => ({
+  let capabilities;
+  let discoveryEvidence = null;
+  if (profile.discovery?.source === 'github') {
+    const client = new GitHubDiscovery({
+      repo: profile.discovery.repo ?? profile.id,
+      token: env.GH_TOKEN ?? '', fetchImpl,
+    });
+    const found = await client.listMergedPRs({ since: profile.discovery?.since || undefined });
+    discoveryEvidence = found.evidence;
+    capabilities = [];
+    for (const pr of found.prs) {
+      const evidence = await client.captureEvidence(pr);
+      const extraction = extractLanded({
+        repo, mergeSha: pr.merge_commit_sha, baseSha: pr.base?.sha,
+        prCommits: evidence.snapshots?.commits?.data ?? [],
+      });
+      const sha = extraction.landedShas.at(-1) ?? pr.merge_commit_sha;
+      let files = [];
+      try {
+        files = changedFiles(repo, `${sha}^`, sha);
+      } catch {
+        files = [];
+      }
+      capabilities.push({
+        id: `cap-${sha.slice(0, 8)}`, sha,
+        landedShas: extraction.landedShas, mergeStrategy: extraction.strategy,
+        subject: evidence.snapshots?.pull?.data?.[0]?.title ?? pr.title ?? '',
+        body: evidenceToText(evidence), files, refs: [],
+        prNumber: pr.number,
+        evidence: { list: found.evidence, evidence, extraction },
+        extractionComplete: extraction.complete && evidence.complete,
+      });
+    }
+  } else {
+    capabilities = discover(repo, profile.cursor, profile.discovery_ref ?? 'HEAD');
+  }
+  capabilities = capabilities.map((cap) => ({
     ...cap,
     projects: resolveProjects(cap, profile.projects ?? {}),
   }));
-  trace.span(null, 'discovery', { count: capabilities.length });
+  trace.span(null, 'discovery', { count: capabilities.length, source: profile.discovery?.source ?? 'git' });
   const dag = buildDag(capabilities, { projects: profile.projects ?? {}, buildOrder: Object.keys(profile.projects ?? {}) });
 
   const ctx = {
@@ -255,6 +305,7 @@ export async function run({ profilePath, storePath, env = process.env, router, l
     roleSnapshot: roleHash,
     baseSha,
     reconciliation,
+    discoveryEvidence,
     dag: { edges: dag.edges.length, cycles: dag.cycles },
     agentCalls: agents.calls.length,
     results,
