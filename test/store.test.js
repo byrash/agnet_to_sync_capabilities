@@ -62,6 +62,32 @@ test('messages are role-scoped, hashed and filtered by channel', () => {
   }
 });
 
+test('concurrent instances merge fields, rebase audit and allocate call ids safely', () => {
+  const root = mkdtempSync(join(tmpdir(), 'calm-sync-state-'));
+  try {
+    const path = join(root, 'state.sqlite');
+    const seed = new StateStore(path);
+    seed.setCapability('cap-1', { state: 'DISCOVERED' }, 'host');
+    seed.save();
+
+    const a = new StateStore(path);
+    const b = new StateStore(path);
+    b.setCapability('cap-1', { state: 'PLANNED', evidence: { fromB: true } }, 'host');
+    b.recordCall({ runId: 'run-b', capability: 'cap-1', role: 'planner', tokens: 3 });
+    a.setCapability('cap-1', { subject: 'from-a' }, 'host');
+    a.recordCall({ runId: 'run-a', capability: 'cap-1', role: 'reviewer', tokens: 5 });
+
+    const merged = new StateStore(path);
+    assert.equal(merged.capability('cap-1').state, 'PLANNED');
+    assert.deepEqual(merged.capability('cap-1').evidence, { fromB: true });
+    assert.equal(merged.capability('cap-1').subject, 'from-a');
+    assert.equal(merged.verifyAudit(), true);
+    assert.deepEqual(merged.listCalls().map((call) => call.seq).sort((x, y) => x - y), [1, 2]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('executors can post evidence but never set terminal state', () => {
   const root = mkdtempSync(join(tmpdir(), 'calm-sync-state-'));
   try {

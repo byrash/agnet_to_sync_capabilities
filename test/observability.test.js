@@ -70,6 +70,9 @@ test('API exposes spans, token metrics and agent calls after a run', async () =>
     assert.ok(events.events.some((e) => e.event === 'agent-call'));
     const calls = await (await request(ctx.app, '/api/calls', { headers: auth })).json();
     assert.equal(calls.calls.every((call) => call.user_payload === null), true);
+    const alerts = await (await request(ctx.app, '/api/alerts', { headers: auth })).json();
+    assert.equal(Array.isArray(alerts.alerts), true);
+    assert.equal(Array.isArray(alerts.locks), true);
   } finally {
     rmSync(ctx.fixture.root, { recursive: true, force: true });
   }

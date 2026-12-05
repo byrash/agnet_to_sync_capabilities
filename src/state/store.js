@@ -49,6 +49,24 @@ export class StateStore {
         ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(String(SCHEMA_VERSION));
     }
     this.data = this.#load();
+    this._baseline = this.#snapshot(this.data);
+  }
+
+  #snapshot(data) {
+    const map = (values) => new Map(Object.entries(values).map(([key, value]) => [key, JSON.stringify(value)]));
+    return {
+      capabilities: map(data.capabilities),
+      approvals: map(data.approvals),
+      agentRegistry: map(data.agentRegistry),
+      agentTokens: new Map(Object.entries(data.agentTokens)),
+      prs: map(data.prs),
+      checkpoints: map(data.checkpoints),
+      mutationIntents: map(data.mutationIntents),
+      auditLength: data.audit.length,
+      messagesLength: data.messages.length,
+      eventsLength: data.events.length,
+      calls: new Map(data.agentCalls.map((call) => [call.seq, JSON.stringify(call)])),
+    };
   }
 
   #load() {
@@ -83,55 +101,121 @@ export class StateStore {
   }
 
   save() {
-    const cap = this.db.prepare(`INSERT INTO capabilities (id, state, json) VALUES (?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET state=excluded.state, json=excluded.json`);
-    const approval = this.db.prepare(`INSERT INTO approvals (id, json) VALUES (?, ?)
-      ON CONFLICT(id) DO UPDATE SET json=excluded.json`);
+    const upsert = (table, key, withState) => this.db.prepare(withState
+      ? `INSERT INTO ${table} (${key}, state, json) VALUES (?, ?, ?)
+        ON CONFLICT(${key}) DO UPDATE SET state=excluded.state, json=excluded.json`
+      : `INSERT INTO ${table} (${key}, json) VALUES (?, ?)
+        ON CONFLICT(${key}) DO UPDATE SET json=excluded.json`);
+    const deleteStmt = (table, key) => this.db.prepare(`DELETE FROM ${table} WHERE ${key} = ?`);
     const audit = this.db.prepare('INSERT INTO audit (hash, json) VALUES (?, ?)');
     const message = this.db.prepare(`INSERT INTO messages
       (run_id, capability, channel, from_role, to_role, kind, payload, at, hash)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    const agent = this.db.prepare('INSERT INTO agent_registry (role, json) VALUES (?, ?) ON CONFLICT(role) DO UPDATE SET json=excluded.json');
     const token = this.db.prepare('INSERT INTO agent_tokens (role, token_hash, at) VALUES (?, ?, ?) ON CONFLICT(role) DO UPDATE SET token_hash=excluded.token_hash, at=excluded.at');
-    const upsert = (table, key) => this.db.prepare(`INSERT INTO ${table} (${key}, state, json) VALUES (?, ?, ?)
-      ON CONFLICT(${key}) DO UPDATE SET state=excluded.state, json=excluded.json`);
-    const pr = upsert('prs', 'capability');
-    const checkpoint = upsert('checkpoints', 'capability');
-    const intent = upsert('mutation_intents', 'id');
     const event = this.db.prepare(`INSERT INTO events
       (run_id, capability, trace_id, span_id, parent_span_id, level, event, payload, duration_ms, at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    const call = this.db.prepare(`INSERT INTO agent_calls
+    const callUpdate = this.db.prepare(`INSERT INTO agent_calls
       (seq, run_id, capability, role, model, tokens, request_hash, response_hash, system_prompt, user_payload, duration_ms, at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(seq) DO UPDATE SET tokens=excluded.tokens, response_hash=excluded.response_hash,
         system_prompt=excluded.system_prompt, user_payload=excluded.user_payload, duration_ms=excluded.duration_ms`);
-    const persisted = this.db.prepare('SELECT COUNT(*) AS n FROM audit').get().n;
-    const persistedMessages = this.db.prepare('SELECT COUNT(*) AS n FROM messages').get().n;
-    const persistedEvents = this.db.prepare('SELECT COUNT(*) AS n FROM events').get().n;
+    const callInsert = this.db.prepare(`INSERT INTO agent_calls
+      (run_id, capability, role, model, tokens, request_hash, response_hash, system_prompt, user_payload, duration_ms, at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const stores = [
+      { name: 'capabilities', table: 'capabilities', key: 'id', withState: true, stateOf: (item) => item.state },
+      { name: 'approvals', table: 'approvals', key: 'id', withState: false },
+      { name: 'agentRegistry', table: 'agent_registry', key: 'role', withState: false },
+      { name: 'prs', table: 'prs', key: 'capability', withState: true, stateOf: (item) => item.state ?? 'open' },
+      { name: 'checkpoints', table: 'checkpoints', key: 'capability', withState: true, stateOf: (item) => item.state ?? 'unknown' },
+      { name: 'mutationIntents', table: 'mutation_intents', key: 'id', withState: true, stateOf: (item) => item.state ?? 'pending' },
+    ];
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      for (const item of Object.values(this.data.capabilities)) cap.run(item.id, item.state, JSON.stringify(item));
-      for (const [id, item] of Object.entries(this.data.approvals)) approval.run(id, JSON.stringify(item));
-      for (const entry of this.data.audit.slice(persisted)) audit.run(entry.hash, JSON.stringify(entry));
-      for (const item of this.data.messages.slice(persistedMessages)) {
+      // Merge only fields this instance changed since it loaded. A long-lived
+      // gateway/state-service therefore cannot roll back newer rows written by
+      // the orchestrator (or vice versa) with a stale in-memory snapshot.
+      for (const store of stores) {
+        const rows = new Map(
+          this.db.prepare(`SELECT ${store.key} AS k, json FROM ${store.table}`).all()
+            .map((row) => [row.k, JSON.parse(row.json)]),
+        );
+        const baseline = this._baseline[store.name];
+        const upsertStmt = upsert(store.table, store.key, store.withState);
+        const deleteRow = deleteStmt(store.table, store.key);
+        const memory = this.data[store.name];
+        for (const key of new Set([...baseline.keys(), ...Object.keys(memory)])) {
+          const baseSerialized = baseline.get(key);
+          const base = baseSerialized === undefined ? undefined : JSON.parse(baseSerialized);
+          const mem = memory[key];
+          if (JSON.stringify(mem) === baseSerialized) continue;
+          if (mem === undefined) {
+            deleteRow.run(key);
+            continue;
+          }
+          let merged = mem;
+          const current = rows.get(key);
+          if (current && JSON.stringify(current) !== baseSerialized) {
+            merged = { ...current };
+            for (const field of new Set([...Object.keys(base ?? {}), ...Object.keys(mem)])) {
+              if (!(field in mem)) {
+                if (base && field in base) delete merged[field];
+              } else if (JSON.stringify(mem[field]) !== JSON.stringify(base?.[field])) {
+                merged[field] = mem[field];
+              }
+            }
+            memory[key] = merged;
+          }
+          if (store.withState) upsertStmt.run(key, store.stateOf(merged), JSON.stringify(merged));
+          else upsertStmt.run(key, JSON.stringify(merged));
+        }
+      }
+
+      const tokenRows = new Map(
+        this.db.prepare('SELECT role, token_hash FROM agent_tokens').all().map((row) => [row.role, row.token_hash]),
+      );
+      const deleteToken = deleteStmt('agent_tokens', 'role');
+      for (const key of new Set([...this._baseline.agentTokens.keys(), ...Object.keys(this.data.agentTokens)])) {
+        const mem = this.data.agentTokens[key];
+        if (mem === this._baseline.agentTokens.get(key)) continue;
+        if (mem === undefined) deleteToken.run(key);
+        else token.run(key, mem, new Date().toISOString());
+      }
+
+      // Rebase pending audit entries onto the current chain tail inside the
+      // write transaction so concurrent writers cannot fork the hash chain.
+      let lastHash = this.db.prepare('SELECT hash FROM audit ORDER BY seq DESC LIMIT 1').get()?.hash
+        ?? '0'.repeat(64);
+      for (const entry of this.data.audit.slice(this._baseline.auditLength)) {
+        entry.previous = lastHash;
+        const { hash: _ignored, ...rest } = entry;
+        entry.hash = hash(JSON.stringify(rest));
+        audit.run(entry.hash, JSON.stringify(entry));
+        lastHash = entry.hash;
+      }
+      for (const item of this.data.messages.slice(this._baseline.messagesLength)) {
         message.run(item.runId, item.capability, item.channel, item.from, item.to, item.kind,
           JSON.stringify(item.payload), item.at, item.hash);
       }
-      for (const [role, item] of Object.entries(this.data.agentRegistry)) agent.run(role, JSON.stringify(item));
-      for (const [role, tokenHash] of Object.entries(this.data.agentTokens)) token.run(role, tokenHash, new Date().toISOString());
-      for (const [id, item] of Object.entries(this.data.prs)) pr.run(id, item.state ?? 'open', JSON.stringify(item));
-      for (const [id, item] of Object.entries(this.data.checkpoints)) checkpoint.run(id, item.state ?? 'unknown', JSON.stringify(item));
-      for (const [id, item] of Object.entries(this.data.mutationIntents)) intent.run(id, item.state ?? 'pending', JSON.stringify(item));
-      for (const item of this.data.events.slice(persistedEvents)) {
+      for (const item of this.data.events.slice(this._baseline.eventsLength)) {
         event.run(item.run_id, item.capability, item.trace_id, item.span_id, item.parent_span_id,
           item.level, item.event, JSON.stringify(item.payload ?? {}), item.duration_ms ?? null, item.at);
       }
       for (const item of this.data.agentCalls) {
-        call.run(item.seq, item.run_id, item.capability, item.role, item.model, item.tokens,
-          item.request_hash, item.response_hash, item.system_prompt, item.user_payload, item.duration_ms ?? null, item.at);
+        const baseSerialized = this._baseline.calls.get(item.seq);
+        if (JSON.stringify(item) === baseSerialized) continue;
+        if (baseSerialized !== undefined) {
+          callUpdate.run(item.seq, item.run_id, item.capability, item.role, item.model, item.tokens,
+            item.request_hash, item.response_hash, item.system_prompt, item.user_payload, item.duration_ms ?? null, item.at);
+        } else {
+          callInsert.run(item.run_id, item.capability, item.role, item.model, item.tokens,
+            item.request_hash, item.response_hash, item.system_prompt, item.user_payload, item.duration_ms ?? null, item.at);
+          item.seq = this.db.prepare('SELECT last_insert_rowid() AS id').get().id;
+        }
       }
       this.db.exec('COMMIT');
+      this._baseline = this.#snapshot(this.data);
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;

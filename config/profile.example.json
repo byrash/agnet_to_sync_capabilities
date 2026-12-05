@@ -11,7 +11,12 @@
   "cursor": "",
   "private_capabilities": "config/private-capabilities.example.json",
   "build": { "mode": "local", "modes": ["local", "typed", "container"] },
-  "builder": { "image": "calm-sync-builder:0.1.0", "port": 8090 },
+  "builder": {
+    "image": "calm-sync-builder:0.1.0", "port": 8090,
+    "kernelUrl": "http://127.0.0.1:8081",
+    "kernelTokenRef": "${CALM_SYNC_KERNEL_TOKEN}",
+    "kernelContainer": ""
+  },
   "remote": { "reconcile": false },
   "projects": {
     "cli": { "workspace": "cli", "deps": ["calm-models", "shared"] },

@@ -39,6 +39,15 @@ export function privateHunkOverlaps(repo, baseSha, finalSha, manifest = {}) {
   return overlaps;
 }
 
+export function gapCheck({ conflictClass, verification } = {}) {
+  const gaps = [];
+  if (['PRIVATE_DIVERGENT', 'MANUAL_PORT'].includes(conflictClass)) gaps.push(`unresolved conflict class ${conflictClass}`);
+  if (!verification?.ok) gaps.push('host verification failed');
+  if (verification?.protectedHits?.length) gaps.push(`protected paths touched: ${verification.protectedHits.join(', ')}`);
+  if (verification?.privateOverlaps?.length) gaps.push('private-only hunk overlap');
+  return { ok: gaps.length === 0, gaps };
+}
+
 export function verifyCapability({ work, baseSha, finalSha, protectedPaths = [], privateManifest = {}, commands = [] }) {
   const files = changedFiles(work, baseSha, finalSha);
   const protectedHits = diffTouchesProtected(files, protectedPaths);

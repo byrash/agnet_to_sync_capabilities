@@ -51,14 +51,16 @@ function setupCapability(ctx, store, { state = 'PR_APPROVED', lease = null, pare
   return cap;
 }
 
-function fakeExec(openPRs = []) {
+function fakeExec(openPRs = [], { failCreate = false } = {}) {
   const edits = [];
   return {
     edits,
     exec(binary, args, options) {
       if (binary === 'gh') {
         if (args[1] === 'list') return { status: 0, stdout: JSON.stringify(openPRs), stderr: '' };
-        if (args[1] === 'create') return { status: 0, stdout: 'https://github.com/org/private/pull/42\n', stderr: '' };
+        if (args[1] === 'create') return failCreate
+          ? { status: 1, stdout: '', stderr: 'boom' }
+          : { status: 0, stdout: 'https://github.com/org/private/pull/42\n', stderr: '' };
         if (args[1] === 'edit') {
           edits.push(args);
           return { status: 0, stdout: '', stderr: '' };
@@ -151,6 +153,25 @@ test('a stale or missing lease stops before any push', () => {
       storePath, profilePath: ctx.profilePath, capability: 'cap-abc12345',
       env, root: ctx.root, exec: fakeExec().exec, remoteOverride: ctx.fixture.origin,
     }), /lease is missing or stale/);
+  } finally {
+    rmSync(ctx.fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('PR creation failure records PR_CREATE_FAILED with the pushed head durable', () => {
+  const ctx = setup();
+  try {
+    const storePath = join(ctx.fixture.root, 'state.sqlite');
+    const store = new StateStore(storePath);
+    setupCapability(ctx, store);
+    assert.throws(() => applySubmission({
+      storePath, profilePath: ctx.profilePath, capability: 'cap-abc12345',
+      env, root: ctx.root, exec: fakeExec([], { failCreate: true }).exec, remoteOverride: ctx.fixture.origin,
+    }), /gh pr create/);
+    const cap = new StateStore(storePath).capability('cap-abc12345');
+    assert.equal(cap.state, 'PR_CREATE_FAILED');
+    assert.equal(cap.recordedRemoteSha, ctx.fixture.landedSha);
+    assert.equal(git(ctx.fixture.origin, ['rev-parse', `refs/heads/${ctx.branch}`]), ctx.fixture.landedSha);
   } finally {
     rmSync(ctx.fixture.root, { recursive: true, force: true });
   }

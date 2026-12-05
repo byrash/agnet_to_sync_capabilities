@@ -8,6 +8,8 @@ export async function planCapability({ capability, dag, agents, protectedPaths, 
     subject: sanitize(capability.subject),
     files: capability.files ?? [],
     projects: capability.projects ?? [],
+    hints: capability.hints ?? [],
+    decision: capability.decision ?? null,
   }, { capability: capability.id });
   const parents = dag.hard.filter((edge) => edge.to === capability.id).map((edge) => edge.from);
   return {

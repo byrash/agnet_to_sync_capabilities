@@ -131,13 +131,25 @@ export function applySubmission({
     const bodyFile = resolve(artifactDir, 'pr-body.md');
     writeFileSync(bodyFile, prBody(cap, profile));
 
-    let pr = adapter.listOwnOpenPRs().find((item) => item.headRefName === branch);
-    if (!pr) {
-      const output = adapter.run(adapter.createDraftPR({
-        branch, base, title: `${cap.subject ?? cap.id} (${cap.id})`, bodyFile,
-      }).argv, { cwd: work });
-      const match = output.match(/\/pull\/(\d+)/);
-      pr = { number: match ? Number(match[1]) : null, url: output.trim(), headRefName: branch, baseRefName: base };
+    let pr;
+    try {
+      pr = adapter.listOwnOpenPRs().find((item) => item.headRefName === branch);
+      if (!pr) {
+        const output = adapter.run(adapter.createDraftPR({
+          branch, base, title: `${cap.subject ?? cap.id} (${cap.id})`, bodyFile,
+        }).argv, { cwd: work });
+        const match = output.match(/\/pull\/(\d+)/);
+        pr = { number: match ? Number(match[1]) : null, url: output.trim(), headRefName: branch, baseRefName: base };
+      }
+    } catch (error) {
+      const failedState = transition(cap.state, 'PR_CREATE_FAILED', {});
+      store.setCapability(cap.id, {
+        state: failedState, headSha: cap.finalSha, recordedRemoteSha: cap.finalSha,
+        prError: error.message,
+      }, 'host');
+      store.appendAudit({ action: 'pr-create-failed', capability: cap.id, branch, error: error.message }, 'host');
+      store.save();
+      throw error;
     }
 
     const changedPaths = git(work, ['diff', '--name-only', `${cap.baseSha}..${cap.finalSha}`])

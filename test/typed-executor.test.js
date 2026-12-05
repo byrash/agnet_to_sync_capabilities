@@ -53,6 +53,32 @@ test('typed tools clone, read, search, patch, post evidence and bundle a commit'
   }
 });
 
+test('bundle_commit commits staged changes with landed author, message and trailers', () => {
+  const ctx = setup();
+  try {
+    executeTool({ tool: 'clone_seed', args: { seed: 'seed.bundle', base_ref: ctx.baseRef } }, ctx.ctx);
+    executeTool({ tool: 'apply_patch', args: { patch_ref: 'patch.diff', changedPaths: ['cli/a.ts'] } }, ctx.ctx);
+    const bundled = executeTool({
+      tool: 'bundle_commit',
+      args: {
+        ref: 'refs/heads/calm-sync/cap-test',
+        out: 'cap-test/commit.bundle',
+        message: 'feat: port capability',
+        author: 'Ada Lovelace <ada@example.com>',
+        authorDate: '2026-12-01T00:00:00+00:00',
+        trailers: ['Capability-ID: cap-test', 'OSS-Commit: abc123'],
+      },
+    }, ctx.ctx);
+    assert.equal(bundled.committed.length, 40);
+    assert.equal(git(ctx.work, ['log', '-1', '--format=%an <%ae>']), 'Ada Lovelace <ada@example.com>');
+    assert.equal(git(ctx.work, ['log', '-1', '--format=%s']), 'feat: port capability');
+    assert.match(git(ctx.work, ['log', '-1', '--format=%b']), /Capability-ID: cap-test/);
+    assert.equal(spawnSync('git', ['bundle', 'verify', bundled.out], { encoding: 'utf8' }).status, 0);
+  } finally {
+    rmSync(ctx.fixture.root, { recursive: true, force: true });
+  }
+});
+
 test('typed tools reject path escapes, unknown capabilities and protected paths', () => {
   const ctx = setup(['cli/**']);
   try {

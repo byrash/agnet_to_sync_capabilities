@@ -10,7 +10,10 @@ export const TOOL_SCHEMAS = {
   apply_patch: { patch_ref: 'string', changedPaths: 'array' },
   run_verification: { commands: 'array' },
   post_evidence: { capability: 'string', diff_ref: 'string', log_ref: 'string' },
-  bundle_commit: { ref: 'string', out: 'string' },
+  bundle_commit: {
+    ref: 'string', out: 'string', message: 'string?', author: 'string?',
+    authorDate: 'string?', trailers: 'array?',
+  },
 };
 
 export class ToolRejected extends Error {
@@ -102,9 +105,36 @@ export function executeTool(call, ctx = {}) {
     case 'bundle_commit': {
       const out = resolve(roots.artifacts, args.out);
       mkdirSync(dirname(out), { recursive: true });
+      const branch = String(args.ref).replace(/^refs\/heads\//, '');
+      run(['git', 'checkout', '-B', branch], { cwd: work, timeoutMs });
+      run(['git', 'config', 'user.name', 'CALM Sync'], { cwd: work, timeoutMs });
+      run(['git', 'config', 'user.email', 'sync@localhost'], { cwd: work, timeoutMs });
+      run(['git', 'add', '-A'], { cwd: work, timeoutMs });
+      const staged = run(['git', 'status', '--porcelain'], { cwd: work, timeoutMs }).trim();
+      let committed = null;
+      if (staged) {
+        if (!args.message || /[\0]/.test(args.message)) throw new Error('bundle_commit with changes requires a commit message');
+        const commitArgs = ['git', 'commit', '-m', args.message];
+        if (args.author) {
+          if (/[\0\r\n]/.test(args.author)) throw new Error('invalid commit author');
+          commitArgs.push('--author', args.author);
+        }
+        if (args.authorDate) {
+          if (/[\0\r\n]/.test(args.authorDate)) throw new Error('invalid commit author date');
+          commitArgs.push('--date', args.authorDate);
+        }
+        for (const trailer of args.trailers ?? []) {
+          if (typeof trailer !== 'string' || /[\0\r\n]/.test(trailer) || !/^[A-Za-z-]+: .+/.test(trailer)) {
+            throw new Error(`invalid commit trailer ${trailer}`);
+          }
+          commitArgs.push('--trailer', trailer);
+        }
+        run(commitArgs, { cwd: work, timeoutMs });
+        committed = run(['git', 'rev-parse', 'HEAD'], { cwd: work, timeoutMs }).trim();
+      }
       run(['git', 'bundle', 'create', out, args.ref], { cwd: work, timeoutMs });
       run(['git', 'bundle', 'verify', out], { cwd: work, timeoutMs });
-      return { out };
+      return { out, committed };
     }
     default:
       throw new Error(`tool ${call.tool} has no executor handler`);

@@ -22,7 +22,7 @@ The API writes a random per-run token to `.state/ui-token`, injects it into the 
 Other commands:
 
 ```bash
-npm test               # 49 tests, including full pipelines and the API
+npm test               # 86 tests, including full pipelines and the API
 npm run check          # validate profile, roles and LLM config
 npm run spike:bundle   # real git named-ref bundle → verify → fresh clone
 npm run spike:mcp      # bearer-token MCP tool server boundary
@@ -32,13 +32,13 @@ docker compose up      # state-service and policy kernel on 127.0.0.1 (no DinD)
 
 ## What the UI does
 
-Screens: run dashboard and history; config editor (repos, Bedrock proxy, custom headers, signing policy); capabilities with evidence/build/plan artifacts; capability DAG and stack graph; decision queue; durable approval queue; chain repoint plan; agent registry; **SQLite message channel**; append-only audit log.
+Screens: run dashboard and history; config editor (repos, Bedrock proxy, custom headers, signing policy); capabilities with evidence/build/plan artifacts; capability DAG and stack graph; decision queue; durable approval queue; chain repoint plan; agent registry; **SQLite message channel**; **Observability** (traces, agent calls, alerts, build logs); append-only audit log.
 
 The run button executes the pipeline:
 
 `DISCOVERED` → discovery review → DAG → planner hints → plan → plan review (bounded two reject cycles) → deterministic conflict ladder → build → host verification and private-hunk check → `AWAITING_APPROVAL`.
 
-Human gates in the UI: decide/re-plan, approval, submit preview, repoint preview, retry/release.
+Human gates in the UI: decide/re-plan, approval, submit preview/apply, repoint prepare/preview/apply, retry/release.
 
 ## Multi-agent coordination
 
@@ -49,7 +49,7 @@ Agents coordinate through the state service's `messages` table (`src/state/messa
 ## Storage and trust boundary
 
 - SQLite (`node:sqlite`) with forward-only schema versions, WAL, hashed audit chain, `VACUUM INTO` backup and a tested restore path. Git + artifacts remain the rebuildable source of truth.
-- Builder mode `local` uses a host scratch clone. Mode `typed` (`profile.build.mode = "typed"`) routes all work through the validated tools — `clone_seed`, `read_file`, `search`, `apply_patch`, `run_verification`, `post_evidence`, `bundle_commit` — and the bearer-token MCP server (`src/tools/mcp-server.js`). The seed is built in a scratch clone so the OSS checkout is never written to.
+- Builder mode `local` uses a host scratch clone. Mode `typed` (`profile.build.mode = "typed"`) routes work through the validated tools on the host. Mode `container` starts one ephemeral non-root builder container per capability on an internal sandbox network (no egress, no host socket, no credentials), drives it only through the policy kernel (`POST /execute` on loopback), and lets the container itself clone the seed, apply each landed patch, commit with landed author/message/trailers and bundle; the trusted host then imports, signs and verifies that bundle. The seed is built in a scratch clone so neither checkout is ever written to, and a distinct private base is preserved via a combined seed mirror (private base plus fetched OSS objects).
 - `run_lock`, `submit_lock` and `mutation_lock` have owner, heartbeat, expiry and takeover.
 - 72-hour version quarantine, signed-tip approval binding, and Docker adapter argv plans that reject host-socket mounts are all implemented.
 - **No DinD.** There are no TestContainers in the target integration tests, so the sidecar was removed; host Docker remains the only daemon used by the orchestrator.
@@ -93,8 +93,8 @@ Landed-commit extraction follows §6.1: squash → one landed commit; merge comm
 
 ## Still outside this implementation
 
-- Remote writes are implemented but gated: `submit-approved --apply` / the UI's "Apply push + PR" imports the signed bundle, asserts the approved SHA, fetches the base, enforces the absent/equal/lease/no-lease push matrix, pushes with `--force-with-lease`, records coordinates before PR creation and creates or reuses a draft PR. `repoint --apply` edits PR bases bottom-up only after every published level is approved. Both require `CALM_SYNC_ALLOW_REMOTE_WRITE=1` and a scoped `GH_TOKEN`; dry-run is the default. CODEOWNERS routing reads the private base (or `pr.codeownersPath`), uses last-matching-pattern semantics for users and teams, and requests reviewers with argv-safe `gh pr edit --add-reviewer`; no match or a permission failure enters `AWAITING_DECISION(REVIEWERS)` with `returnState=PR_CREATED`. `gh stack link` is implemented but optional (`pr.stackLink`, default false). Tests use a local bare repo and a fake `gh`. Not implemented: repoints needing a commit rewrite (these stop for a human instead of force-pushing).
+- Remote writes are implemented but gated: `submit-approved --apply` / the UI's "Apply push + PR" imports the signed bundle, asserts the approved SHA, fetches the base, enforces the absent/equal/lease/no-lease push matrix, pushes with `--force-with-lease`, records coordinates before PR creation and creates or reuses a draft PR. `prepare-repoint` rebases, re-signs and re-verifies every published descendant and stages fresh approvals; `repoint --apply` then pushes rewritten branches with recorded leases and edits PR bases bottom-up. Both require `CALM_SYNC_ALLOW_REMOTE_WRITE=1` and a scoped `GH_TOKEN`; dry-run is the default. CODEOWNERS routing reads the private base (or `pr.codeownersPath`), uses last-matching-pattern semantics for users and teams, and requests reviewers with argv-safe `gh pr edit --add-reviewer`; no match or a permission failure enters `AWAITING_DECISION(REVIEWERS)` with `returnState=PR_CREATED`. `gh stack link` is implemented but optional (`pr.stackLink`, default false). Tests use a local bare repo and a fake `gh`.
 - GitHub discovery is implemented with pagination, ETag, completeness flags and all three merge strategies; backfill is capped by `discovery.since` rather than the older fixed-50 default. Missing OSS objects from a fork still require the host to fetch them before extraction.
-- Real container builders: the typed tools work in-process and through MCP, but the builder/verifier images are placeholders (`REPLACE_WITH_IMAGE_DIGEST`).
+- Container mode must run from the trusted host orchestrator/CLI with Docker access and the Compose policy kernel running (`CALM_SYNC_KERNEL_TOKEN` matching the kernel). The Compose `orchestrator` container intentionally has no Docker socket, so it cannot spawn sibling builders; use `local`/`typed` modes inside Compose or the host CLI for `container` mode. Verification still runs on the trusted host.
 - Real private repo, scoped GitHub token and signing key. Current fixtures use `../architecture-as-code` for both OSS and private paths and `commit_signing: none`.
 - Remaining §13 hardening: external audit anchoring and filesystem/volume encryption are host-infrastructure tasks; OTLP export, alerts and the runbook are implemented. Spikes 2/3/6/8 have local fixture coverage via `npm run spike:remote`, `spike:repoint`, `spike:topology`, `spike:version`; spikes 2/3/5/6/8 must still be re-run against real credentials and infrastructure.

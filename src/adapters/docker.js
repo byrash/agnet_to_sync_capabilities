@@ -28,10 +28,10 @@ export class DockerAdapter {
       throw new Error('invalid sandbox network');
     }
     return this.docker([
-      'run', '--rm', '--read-only', '--cap-drop', 'ALL',
+      'run', '--rm', '--read-only', '--user', '1000:1000', '--cap-drop', 'ALL',
       '--security-opt', 'no-new-privileges',
       '--cpus', '2', '--memory', '4g', '--pids-limit', '512',
-      ...(tmpfs ? ['--tmpfs', '/work'] : []),
+      ...(tmpfs ? ['--tmpfs', '/work:uid=1000,gid=1000,mode=0755'] : []),
       '--network', network ?? `sandbox-${capability}`,
       '-v', `${seedPath}:/seed:ro`,
       '-v', `${artifactsPath}:/artifacts/out:rw`,

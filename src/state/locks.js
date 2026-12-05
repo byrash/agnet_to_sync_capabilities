@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 export class LockHeld extends Error {
@@ -34,20 +34,48 @@ export class LockManager {
     const path = this.#path(name);
     mkdirSync(dirname(path), { recursive: true });
     const record = { owner, acquiredAt: Date.now(), heartbeatAt: Date.now(), expiresAt: Date.now() + ttlMs };
-    const current = this.#read(name);
-    if (current) {
-      if (current.expiresAt > Date.now() && current.owner !== owner) {
-        throw new LockHeld(name, current.owner);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        writeFileSync(path, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: 'wx' });
+        break;
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        const current = this.#read(name);
+        if (!current) continue;
+        if (current.expiresAt > Date.now() && current.owner !== owner) {
+          throw new LockHeld(name, current.owner);
+        }
+        // Expired locks and re-acquisitions by the same owner are replaced.
+        try {
+          unlinkSync(path);
+        } catch (unlinkError) {
+          if (unlinkError.code !== 'ENOENT') throw unlinkError;
+        }
+        if (attempt === 2) throw new LockHeld(name, current.owner);
       }
-      // Expired locks and re-acquisitions by the same owner are replaced.
-      unlinkSync(path);
     }
-    writeFileSync(path, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: 'wx' });
-    return {
+    let timer = null;
+    const handle = {
       owner,
       heartbeat: () => this.heartbeat(name, owner),
-      release: () => this.release(name, owner),
+      release: () => {
+        if (timer) clearInterval(timer);
+        timer = null;
+        return this.release(name, owner);
+      },
     };
+    if (this.heartbeatMs > 0) {
+      timer = setInterval(() => {
+        try {
+          this.heartbeat(name, owner);
+        } catch {
+          if (timer) clearInterval(timer);
+          timer = null;
+        }
+      }, this.heartbeatMs);
+      timer.unref?.();
+    }
+    return handle;
   }
 
   list() {
@@ -61,7 +89,10 @@ export class LockManager {
     const current = this.#read(name);
     if (!current || current.owner !== owner) throw new Error(`cannot heartbeat ${name}: not owner`);
     const updated = { ...current, heartbeatAt: Date.now(), expiresAt: Date.now() + this.ttlMs };
-    writeFileSync(this.#path(name), `${JSON.stringify(updated)}\n`, { mode: 0o600 });
+    const path = this.#path(name);
+    const temp = `${path}.${randomUUID()}.tmp`;
+    writeFileSync(temp, `${JSON.stringify(updated)}\n`, { mode: 0o600 });
+    renameSync(temp, path);
     return updated;
   }
 

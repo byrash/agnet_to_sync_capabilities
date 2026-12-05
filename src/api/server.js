@@ -184,8 +184,8 @@ export function createApp({
 
   app.get('/api/alerts', (request, response) => {
     const store = new StateStore(resolvedStore);
-    const locks = locks.list();
-    response.json({ alerts: evaluateAlerts(store, { locks }), locks });
+    const activeLocks = locks.list();
+    response.json({ alerts: evaluateAlerts(store, { locks: activeLocks }), locks: activeLocks });
   });
 
   app.get('/api/status', (request, response) => {
@@ -225,7 +225,7 @@ export function createApp({
     try {
       const result = await run({
         profilePath: resolvedProfile, storePath: resolvedStore, env: envForRun,
-        router: body.offline === false ? undefined : new OfflineRouter(), limit,
+        router: body.offline === false ? undefined : new OfflineRouter(), limit, acquireLock: false,
       });
       return response.json(result);
     } finally {
@@ -238,17 +238,19 @@ export function createApp({
     try {
       return response.json(handler(request));
     } catch (error) {
-      return response.status(400).json({ error: error.message });
+      return response.status(error instanceof LockHeld ? 409 : 400).json({ error: error.message });
     }
   };
 
   const guarded = (name, handler) => action((request) => {
-    const submit = name === 'submit' ? locks.acquire('submit_lock') : null;
-    const mutation = locks.acquire('mutation_lock');
+    let submit = null;
+    let mutation = null;
     try {
+      submit = name === 'submit' ? locks.acquire('submit_lock') : null;
+      mutation = locks.acquire('mutation_lock');
       return handler(request);
     } finally {
-      mutation.release();
+      mutation?.release();
       submit?.release();
     }
   });
