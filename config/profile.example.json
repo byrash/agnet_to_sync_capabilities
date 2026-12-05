@@ -10,7 +10,8 @@
   "last_shared_oss_sha": "",
   "cursor": "",
   "private_capabilities": "config/private-capabilities.example.json",
-  "build": { "mode": "local", "modes": ["local", "typed"] },
+  "build": { "mode": "local", "modes": ["local", "typed", "container"] },
+  "builder": { "image": "calm-sync-builder:0.1.0", "port": 8090 },
   "remote": { "reconcile": false },
   "projects": {
     "cli": { "workspace": "cli", "deps": ["calm-models", "shared"] },

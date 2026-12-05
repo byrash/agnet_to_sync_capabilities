@@ -17,6 +17,7 @@ import { planCapability, reviewDiscovery, reviewPlan } from './plan/planner.js';
 import { classify } from './build/classifier.js';
 import { buildCapability } from './build/local-builder.js';
 import { buildTypedCapability } from './build/typed-builder.js';
+import { buildContainerCapability } from './build/container-builder.js';
 import { verifyCapability } from './verify/verifier.js';
 import { createApproval } from './state/approvals.js';
 import { transition } from './state/machine.js';
@@ -145,8 +146,9 @@ async function processCapability({ capability, ctx }) {
     return { id: capability.id, state: 'AWAITING_DECISION', reason: 'CONTENTION' };
   }
 
-  const builder = profile.build?.mode === 'typed' ? buildTypedCapability : buildCapability;
-  const built = builder({
+  const builder = profile.build?.mode === 'container' ? buildContainerCapability
+    : profile.build?.mode === 'typed' ? buildTypedCapability : buildCapability;
+  const built = await builder({
     repo, baseSha, landedSha: capability.sha,
     capability: { ...capability, planVersion: plan.version },
     profile, scratchRoot, env,

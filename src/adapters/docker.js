@@ -22,7 +22,7 @@ export class DockerAdapter {
     return result.stdout;
   }
 
-  builder({ capability, network, seedPath, artifactsPath }) {
+  builder({ capability, network, seedPath, artifactsPath, tmpfs = true }) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(capability)) throw new Error('invalid capability id');
     if (!/^sandbox-[A-Za-z0-9][A-Za-z0-9._-]*$/.test(network ?? `sandbox-${capability}`)) {
       throw new Error('invalid sandbox network');
@@ -31,11 +31,12 @@ export class DockerAdapter {
       'run', '--rm', '--read-only', '--cap-drop', 'ALL',
       '--security-opt', 'no-new-privileges',
       '--cpus', '2', '--memory', '4g', '--pids-limit', '512',
+      ...(tmpfs ? ['--tmpfs', '/work'] : []),
       '--network', network ?? `sandbox-${capability}`,
       '-v', `${seedPath}:/seed:ro`,
       '-v', `${artifactsPath}:/artifacts/out:rw`,
       '--name', `exec-${capability}`,
-      'calm-sync-builder:REPLACE_WITH_IMAGE_DIGEST',
+      this.profile.builder?.image ?? 'calm-sync-builder:0.1.0',
     ]);
   }
 }
