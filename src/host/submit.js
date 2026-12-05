@@ -232,12 +232,28 @@ export function applyRepoint({
     const work = join(scratch, 'work');
     git(scratch, ['init', work]);
     git(work, ['remote', 'add', 'origin', remote]);
+    const pushes = [];
     for (const gate of published) {
       const cap = capabilities.find((item) => item.id === gate.id);
       const branch = cap.branch ?? `calm-sync/${cap.id}`;
-      if (remoteHead(adapter, work, branch) !== cap.finalSha) {
-        throw new Error(`remote head of ${gate.id} differs from its approval; rebase and re-approve first`);
+      git(work, ['fetch', cap.bundle, `refs/heads/${branch}:refs/heads/${branch}`]);
+      if (git(work, ['rev-parse', branch]) !== cap.finalSha) {
+        throw new Error(`bundle head of ${gate.id} differs from its approval`);
       }
+      const head = remoteHead(adapter, work, branch);
+      const lease = cap.recordedRemoteSha ?? store.data.prs[cap.id]?.recordedRemoteSha ?? null;
+      if (head === cap.finalSha) continue;
+      if (!head && lease) throw new Error(`recorded lease for ${gate.id} exists but the remote branch is absent`);
+      if (head && (!lease || head !== lease)) {
+        throw new Error(`remote head of ${gate.id} differs and its lease is missing or stale`);
+      }
+      const plan = adapter.pushPlan({
+        branch, headSha: cap.finalSha, recordedRemoteSha: head ? lease : null,
+      });
+      adapter.run(plan.argv, { cwd: work });
+      store.setCapability(cap.id, { headSha: cap.finalSha, recordedRemoteSha: cap.finalSha }, 'host');
+      store.upsertPR(cap.id, { headSha: cap.finalSha, recordedRemoteSha: cap.finalSha });
+      pushes.push({ capability: cap.id, from: head, to: cap.finalSha });
     }
 
     const edits = [];
@@ -261,9 +277,9 @@ export function applyRepoint({
       store.setCapability(cap.id, { state, baseBranch: newBase }, 'host');
       edits.push({ capability: cap.id, base: newBase });
     }
-    store.appendAudit({ action: 'repoint-complete', parentId, edits }, 'host');
+    store.appendAudit({ action: 'repoint-complete', parentId, pushes, edits }, 'host');
     store.save();
-    return { parentId, edited: edits, unpublished: gates.filter((g) => !g.published).map((g) => g.id) };
+    return { parentId, pushes, edited: edits, unpublished: gates.filter((g) => !g.published).map((g) => g.id) };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

@@ -15,7 +15,12 @@
     "start": "npm run ui:build && npm run api",
     "start:docker": "npm run ui:build && docker compose up -d --remove-orphans state-service policy-kernel ui-api && docker compose run --rm --remove-orphans orchestrator",
     "spike:bundle": "node spikes/bundle-seed.mjs",
-    "spike:mcp": "node spikes/mcp.mjs"
+    "spike:mcp": "node spikes/mcp.mjs",
+    "spike:remote": "node spikes/remote-matrix.mjs",
+    "spike:repoint": "node spikes/repoint-chain.mjs",
+    "spike:token": "node spikes/token.mjs",
+    "spike:topology": "node spikes/topology.mjs",
+    "spike:version": "node spikes/version-hunk.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

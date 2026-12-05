@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 export class LockHeld extends Error {
@@ -48,6 +48,13 @@ export class LockManager {
       heartbeat: () => this.heartbeat(name, owner),
       release: () => this.release(name, owner),
     };
+  }
+
+  list() {
+    if (!existsSync(this.dir)) return [];
+    return readdirSync(this.dir).filter((file) => file.endsWith('.json')).map((file) => ({
+      name: file.slice(0, -5), ...this.#read(file.slice(0, -5)),
+    }));
   }
 
   heartbeat(name, owner) {

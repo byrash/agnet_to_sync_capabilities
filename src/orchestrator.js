@@ -11,6 +11,7 @@ import { reconcileAtStart } from './orchestrator/reconcile.js';
 import { Trace } from './observability.js';
 import { GitHubDiscovery, evidenceToText } from './discovery/github.js';
 import { extractLanded } from './discovery/merge-strategy.js';
+import { exportSpans } from './observability/otlp.js';
 import { buildDag } from './plan/dag.js';
 import { planCapability, reviewDiscovery, reviewPlan } from './plan/planner.js';
 import { classify } from './build/classifier.js';
@@ -293,9 +294,24 @@ export async function run({ profilePath, storePath, env = process.env, router, l
     results.push(await processCapability({ capability, ctx }));
   }
 
+  let otlp = { sent: false, reason: 'no OTLP endpoint configured' };
+  if (profile.observability?.otlpEndpoint) {
+    try {
+      otlp = await exportSpans({
+        endpoint: profile.observability.otlpEndpoint,
+        events: store.listEvents({ runId }),
+        fetchImpl,
+      });
+      trace.span(null, 'otlp-export', { sent: otlp.sent, spans: otlp.spans });
+    } catch (error) {
+      trace.span(null, 'otlp-export-error', { error: error.message }, { level: 'error' });
+      otlp = { sent: false, reason: error.message };
+    }
+  }
+
   store.appendAudit({
     action: 'run-snapshot', profileFingerprint: fingerprint, roleSnapshot: roleHash,
-    capabilities: capabilities.length, processed: results.length,
+    capabilities: capabilities.length, processed: results.length, otlp,
   });
   store.save();
 
@@ -306,6 +322,7 @@ export async function run({ profilePath, storePath, env = process.env, router, l
     baseSha,
     reconciliation,
     discoveryEvidence,
+    otlp,
     dag: { edges: dag.edges.length, cycles: dag.cycles },
     agentCalls: agents.calls.length,
     results,

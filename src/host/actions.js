@@ -6,6 +6,7 @@ import { retry, transition } from '../state/machine.js';
 import { StateStore } from '../state/store.js';
 import { planRepoint } from '../repoint.js';
 import { applyRepoint, applySubmission } from './submit.js';
+import { prepareRepoint } from './repoint.js';
 
 export const FACTORY_ROOT = resolve(import.meta.dirname, '../..');
 
@@ -57,6 +58,12 @@ export function submitApprovedCapability({ storePath, profilePath, capability, a
     });
   }
   return { capability: cap.id, push, pr, chain, applied: false };
+}
+
+export function prepareRepointCapability({ storePath, profilePath, capability, env = process.env, root = FACTORY_ROOT, mainSha, objectsRepo }) {
+  return prepareRepoint({
+    storePath, profilePath, parentId: capability, env, root, mainSha, objectsRepo,
+  });
 }
 
 export function repointCapability({ storePath, profilePath, capability, apply = false, env = process.env, root = FACTORY_ROOT }) {

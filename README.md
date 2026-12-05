@@ -72,6 +72,8 @@ Prompt/response payload capture is **off by default** (`data_governance.capture_
 
 Build and verification logs are written per capability to `.state/artifacts/<cap>/` (`plan.md`, `evidence.json`, `builds.json` with full command output, `logs.txt`, `commit.bundle`) and surfaced through `/api/artifacts/:id/:file` and the UI's Capabilities and Observability screens. All of this lives in the shared `state-data` volume, so it survives container restarts.
 
+Set `observability.otlpEndpoint` to export spans to `<endpoint>/v1/traces` as OTLP/HTTP JSON at the end of a run; export failures are recorded as error spans and never fail the run. `GET /api/alerts` flags stuck locks, ageing quarantine, long approval waits and gap states. See `docs/RUNBOOK.md` for incidents, security notes and the external spikes still to run against real infrastructure.
+
 ## Configure the LLM provider
 
 `config/profile.example.json` (or the UI config editor) uses `${ENV_VAR}` references:
@@ -95,4 +97,4 @@ Landed-commit extraction follows §6.1: squash → one landed commit; merge comm
 - GitHub discovery is implemented with pagination, ETag, completeness flags and all three merge strategies; backfill is capped by `discovery.since` rather than the older fixed-50 default. Missing OSS objects from a fork still require the host to fetch them before extraction.
 - Real container builders: the typed tools work in-process and through MCP, but the builder/verifier images are placeholders (`REPLACE_WITH_IMAGE_DIGEST`).
 - Real private repo, scoped GitHub token and signing key. Current fixtures use `../architecture-as-code` for both OSS and private paths and `commit_signing: none`.
-- Full hardening from plan §13: audit anchoring, encryption at rest, dashboards/alerts, complete runbook and the external spikes 2/3/5/6/8.
+- Remaining §13 hardening: external audit anchoring and filesystem/volume encryption are host-infrastructure tasks; OTLP export, alerts and the runbook are implemented. Spikes 2/3/6/8 have local fixture coverage via `npm run spike:remote`, `spike:repoint`, `spike:topology`, `spike:version`; spikes 2/3/5/6/8 must still be re-run against real credentials and infrastructure.

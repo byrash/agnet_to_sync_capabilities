@@ -7,10 +7,12 @@ import { activeProfilePath, loadProfile } from '../config.js';
 import { loadRoles, roleSnapshot } from '../roles/index.js';
 import { StateStore } from '../state/store.js';
 import { LockHeld, LockManager } from '../state/locks.js';
+import { evaluateAlerts } from '../observability/alerts.js';
 import { OfflineRouter } from '../llm/offline-router.js';
 import { run } from '../orchestrator.js';
 import {
-  approveCapability, decideCapability, FACTORY_ROOT, repointCapability, retryCapability, submitApprovedCapability,
+  approveCapability, decideCapability, FACTORY_ROOT, prepareRepointCapability, repointCapability,
+  retryCapability, submitApprovedCapability,
 } from '../host/actions.js';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -180,6 +182,12 @@ export function createApp({
     });
   });
 
+  app.get('/api/alerts', (request, response) => {
+    const store = new StateStore(resolvedStore);
+    const locks = locks.list();
+    response.json({ alerts: evaluateAlerts(store, { locks }), locks });
+  });
+
   app.get('/api/status', (request, response) => {
     const store = new StateStore(resolvedStore);
     const counts = {};
@@ -257,6 +265,11 @@ export function createApp({
   app.post('/api/decide/:id', action((request) => decideCapability({
     storePath: resolvedStore, capability: request.params.id,
     decision: request.body?.decision, actor: request.get('x-actor') ?? 'human',
+  })));
+
+  app.post('/api/prepare-repoint/:id', guarded('prepare', (request) => prepareRepointCapability({
+    storePath: resolvedStore, profilePath: resolvedProfile, capability: request.params.id,
+    env, root, mainSha: request.body?.mainSha,
   })));
 
   app.post('/api/repoint/:id', guarded('repoint', (request) => repointCapability({

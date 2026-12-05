@@ -32,6 +32,7 @@ export default function App() {
   const [messages, setMessages] = useState([]);
   const [agents, setAgents] = useState({ registry: {}, tokens: [] });
   const [metrics, setMetrics] = useState(null);
+  const [alerts, setAlerts] = useState([]);
   const [events, setEvents] = useState([]);
   const [calls, setCalls] = useState([]);
   const [buildLogs, setBuildLogs] = useState('');
@@ -46,17 +47,19 @@ export default function App() {
   const [actor, setActor] = useState('human');
   const [decisionText, setDecisionText] = useState('');
   const [repointParent, setRepointParent] = useState('');
+  const [repointMainSha, setRepointMainSha] = useState('');
   const [repointPlan, setRepointPlan] = useState(null);
   const [runSummary, setRunSummary] = useState(null);
   const [submitPlans, setSubmitPlans] = useState({});
 
   const refresh = useCallback(async () => {
-    const [c, s, caps, r, a, m, g, obs, ev, cl] = await Promise.all([
+    const [c, s, caps, r, a, m, g, obs, ev, cl, al] = await Promise.all([
       api.config(), api.status(), api.capabilities(), api.roles(), api.audit(), api.messages(), api.agents(),
-      api.observability(), api.events(), api.calls(),
+      api.observability(), api.events(), api.calls(), api.alerts(),
     ]);
     setConfig(c); setStatus(s); setCapabilities(caps.capabilities); setRoles(r.roles); setAudit(a.audit);
     setMessages(m.messages); setAgents(g); setMetrics(obs); setEvents(ev.events); setCalls(cl.calls);
+    setAlerts(al.alerts);
   }, []);
 
   useEffect(() => { refresh().catch((e) => setError(e.message)); }, [refresh]);
@@ -242,7 +245,9 @@ export default function App() {
       <div className="flex gap-2"><select className="input" value={repointParent} onChange={(e) => setRepointParent(e.target.value)}>
         <option value="">Select merged parent capability</option>
         {capabilities.map((c) => <option key={c.id} value={c.id}>{c.id}</option>)}
-      </select><button className="btn" disabled={!repointParent || busy} onClick={() => act(async () => setRepointPlan(await api.repoint(repointParent)))}>Plan repoint</button>
+      </select><input className="input" placeholder="New main SHA (optional)" value={repointMainSha} onChange={(e) => setRepointMainSha(e.target.value)} />
+        <button className="btn btn-secondary" disabled={!repointParent || busy} onClick={() => act(async () => setRepointPlan(await api.prepareRepoint(repointParent, repointMainSha)))}>Prepare rewrite</button>
+        <button className="btn" disabled={!repointParent || busy} onClick={() => act(async () => setRepointPlan(await api.repoint(repointParent)))}>Plan repoint</button>
         <button className="btn btn-danger" disabled={!repointParent || busy} onClick={() => act(async () => setRepointPlan(await api.repoint(repointParent, true)))}>Apply base edits</button></div>
       {repointPlan && <Json value={repointPlan} />}
     </Panel>}
@@ -282,6 +287,12 @@ export default function App() {
         </div>
         <div className="mt-2 mono text-xs">Calls by role: {JSON.stringify(metrics?.byRole ?? {})}</div>
         {!metrics?.capturePrompts && <p className="muted text-xs mt-2">Payload capture is off: only hashes, model, tokens and timing are stored. Enable it in Config to inspect what was sent to the model.</p>}
+      </Panel>
+      <Panel title="Health alerts and lock state">
+        {alerts.length === 0 && <p className="muted text-xs">No alerts.</p>}
+        <div className="grid gap-1">{alerts.map((alert, i) => <div key={i} className="text-xs">
+          <span className={`badge ${alert.severity === 'critical' ? 'badge-bad' : 'badge-warn'}`}>{alert.severity}</span>{' '}
+          {alert.message}</div>)}</div>
       </Panel>
       <Panel title="Trace timeline">
         <table className="w-full text-xs"><thead><tr className="text-left muted"><th className="py-1">Time</th><th>Capability</th><th>Event</th><th>Level</th><th>ms</th></tr></thead>

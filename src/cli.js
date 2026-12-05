@@ -5,7 +5,7 @@ import { GatewayClient } from './llm/gateway-client.js';
 import { OfflineRouter } from './llm/offline-router.js';
 import { run } from './orchestrator.js';
 import {
-  approveCapability, repointCapability, retryCapability, submitApprovedCapability,
+  approveCapability, prepareRepointCapability, repointCapability, retryCapability, submitApprovedCapability,
 } from './host/actions.js';
 
 const root = resolve(import.meta.dirname, '..');
@@ -72,6 +72,12 @@ async function main() {
         storePath: storePath(), profilePath: profilePath(), capability: target, apply: flag('--apply'), root,
       }), null, 2));
       return;
+    case 'prepare-repoint':
+      console.log(JSON.stringify(prepareRepointCapability({
+        storePath: storePath(), profilePath: profilePath(), capability: target,
+        mainSha: value('--main-sha', undefined), root,
+      }), null, 2));
+      return;
     case 'repoint':
       console.log(JSON.stringify(repointCapability({
         storePath: storePath(), profilePath: profilePath(), capability: target,
@@ -84,7 +90,7 @@ async function main() {
       }), null, 2));
       return;
     default:
-      throw new Error('use validate-config | status | run | approve | submit-approved | repoint | retry-capability');
+      throw new Error('use validate-config | status | run | approve | submit-approved | prepare-repoint | repoint | retry-capability');
   }
 }
 

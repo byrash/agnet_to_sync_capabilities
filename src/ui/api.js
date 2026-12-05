@@ -38,6 +38,9 @@ export const api = {
   }),
   submit: (id, apply = false) => request(`/api/submit-approved/${encodeURIComponent(id)}${apply ? '?apply=1' : ''}`, { method: 'POST', body: '{}' }),
   repoint: (id, apply = false) => request(`/api/repoint/${encodeURIComponent(id)}${apply ? '?apply=1' : ''}`, { method: 'POST', body: '{}' }),
+  prepareRepoint: (id, mainSha) => request(`/api/prepare-repoint/${encodeURIComponent(id)}`, {
+    method: 'POST', body: JSON.stringify({ mainSha: mainSha || undefined }),
+  }),
   decide: (id, decision) => request(`/api/decide/${encodeURIComponent(id)}`, {
     method: 'POST', body: JSON.stringify({ decision }),
   }),
@@ -48,6 +51,7 @@ export const api = {
   events: (capability) => request(`/api/events${capability ? `?capability=${encodeURIComponent(capability)}` : ''}`),
   calls: (capability) => request(`/api/calls${capability ? `?capability=${encodeURIComponent(capability)}` : ''}`),
   observability: () => request('/api/observability'),
+  alerts: () => request('/api/alerts'),
   artifactUrl: (id, file) => `/api/artifacts/${encodeURIComponent(id)}/${encodeURIComponent(file)}`,
   artifactText: async (id, file) => {
     const response = await fetch(api.artifactUrl(id, file), { headers: { authorization: `Bearer ${TOKEN}` } });

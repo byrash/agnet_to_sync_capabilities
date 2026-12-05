@@ -74,5 +74,6 @@
   "state": {
     "root": ".state",
     "artifacts": ".state/artifacts"
-  }
+  },
+  "observability": { "otlpEndpoint": "" }
 }
