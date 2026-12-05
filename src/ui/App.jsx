@@ -89,6 +89,16 @@ export default function App() {
     try { await fn(); await refresh(); } catch (e) { setError(e.message); } finally { setBusy(false); }
   };
 
+  const downloadArtifact = async (id, file) => {
+    const blob = await api.artifactBlob(id, file);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = file;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const loadBuildLogs = () => act(async () => {
     if (!selected) throw new Error('Select a capability in the Capabilities tab first');
     setBuildLogs(await api.artifactText(selected, 'logs.txt'));
@@ -195,10 +205,9 @@ export default function App() {
           <div className="flex flex-wrap gap-2 mb-3"><Badge state={c.state} /><span className="badge">{c.conflictClass}</span>
             <span className="badge">{c.projects?.join(', ') || 'no project'}</span></div>
           <div className="flex gap-3 text-xs mb-3">
-            <a href={api.artifactUrl(c.id, 'evidence.json')}>evidence.json</a>
-            <a href={api.artifactUrl(c.id, 'builds.json')}>builds.json</a>
-            {c.bundle && <a href={api.artifactUrl(c.id, 'commit.bundle')}>commit.bundle</a>}
-            {c.plan && <a href={api.artifactUrl(c.id, 'plan.md')}>plan.md</a>}
+            {['evidence.json', 'builds.json', ...(c.bundle ? ['commit.bundle'] : []), ...(c.plan ? ['plan.md'] : [])]
+              .map((file) => <button key={file} className="btn btn-secondary" disabled={busy}
+                onClick={() => act(() => downloadArtifact(c.id, file))}>{file}</button>)}
           </div>
           <Json value={{ state: c.state, reason: c.reason, plan: c.plan, verification: c.verification, approval: c.approval, decision: c.decision, clarification: c.clarification }} />
         </> : <p className="muted text-sm">No capability selected.</p>; })()}
@@ -312,7 +321,7 @@ export default function App() {
         </details>)}</div>
       </Panel>
       <Panel title="Build and verification logs" action={<button className="btn btn-secondary" disabled={busy || !selected} onClick={loadBuildLogs}>Load {selected ?? 'capability'}</button>}>
-        <p className="muted text-xs mb-2">Full command output is written to builds.json and logs.txt in the artifacts volume; select a capability in the Capabilities tab first.</p>
+        <p className="muted text-xs mb-2">Command output (truncated to 4000 chars per command) is written to builds.json and logs.txt; select a capability in the Capabilities tab first.</p>
         {buildReport && <Json value={buildReport} />}
         <pre>{buildLogs || 'No build logs loaded.'}</pre>
       </Panel>

@@ -4,8 +4,9 @@ import { loadRoles, roleSnapshot } from './roles/index.js';
 import { GatewayClient } from './llm/gateway-client.js';
 import { OfflineRouter } from './llm/offline-router.js';
 import { run } from './orchestrator.js';
+import { LockManager } from './state/locks.js';
 import {
-  approveCapability, prepareRepointCapability, repointCapability, retryCapability, submitApprovedCapability,
+  approveCapability, decideCapability, prepareRepointCapability, repointCapability, retryCapability, submitApprovedCapability,
 } from './host/actions.js';
 
 const root = resolve(import.meta.dirname, '..');
@@ -17,6 +18,17 @@ const value = (name, fallback) => {
 };
 const profilePath = () => value('--profile', activeProfilePath(root));
 const storePath = () => value('--store', resolve(root, '.state/state.sqlite'));
+const locks = new LockManager({ dir: resolve(root, '.state/locks') });
+
+function withLocks(names, fn) {
+  const acquired = [];
+  try {
+    for (const name of names) acquired.push(locks.acquire(name));
+    return fn();
+  } finally {
+    for (const handle of acquired.reverse()) handle.release();
+  }
+}
 
 function fail(message) {
   console.error(`error: ${message}`);
@@ -68,20 +80,29 @@ async function main() {
       }), null, 2));
       return;
     case 'submit-approved':
-      console.log(JSON.stringify(submitApprovedCapability({
+      console.log(JSON.stringify(withLocks(['submit_lock', 'mutation_lock'], () => submitApprovedCapability({
         storePath: storePath(), profilePath: profilePath(), capability: target, apply: flag('--apply'), root,
-      }), null, 2));
+      })), null, 2));
       return;
     case 'prepare-repoint':
-      console.log(JSON.stringify(prepareRepointCapability({
+      console.log(JSON.stringify(withLocks(['run_lock', 'mutation_lock'], () => prepareRepointCapability({
         storePath: storePath(), profilePath: profilePath(), capability: target,
         mainSha: value('--main-sha', undefined), root,
-      }), null, 2));
+      })), null, 2));
       return;
     case 'repoint':
-      console.log(JSON.stringify(repointCapability({
-        storePath: storePath(), profilePath: profilePath(), capability: target,
-        apply: flag('--apply'), root,
+      console.log(JSON.stringify(withLocks(
+        flag('--apply') ? ['submit_lock', 'mutation_lock'] : ['mutation_lock'],
+        () => repointCapability({
+          storePath: storePath(), profilePath: profilePath(), capability: target,
+          apply: flag('--apply'), root,
+        }),
+      ), null, 2));
+      return;
+    case 'decide':
+      console.log(JSON.stringify(decideCapability({
+        storePath: storePath(), capability: target, decision: value('--text', ''),
+        actor: value('--actor', 'human'), profilePath: profilePath(), root,
       }), null, 2));
       return;
     case 'retry-capability':
@@ -90,7 +111,7 @@ async function main() {
       }), null, 2));
       return;
     default:
-      throw new Error('use validate-config | status | run | approve | submit-approved | prepare-repoint | repoint | retry-capability');
+      throw new Error('use validate-config | status | run | approve | submit-approved | prepare-repoint | repoint | decide | retry-capability');
   }
 }
 

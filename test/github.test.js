@@ -12,6 +12,8 @@ test('dry-run builds argv plans without credentials and never accepts unsafe bra
   const rewrite = adapter.pushPlan({ branch: 'calm-sync/cap-abc12345', headSha: 'b'.repeat(40), recordedRemoteSha: 'a'.repeat(40) });
   assert.match(rewrite.argv.join(' '), /--force-with-lease=refs\/heads\/calm-sync\/cap-abc12345:a{40}/);
   const pr = adapter.createDraftPR({ branch: 'calm-sync/cap-abc12345', base: 'main', title: 'feat: x', bodyFile: '/tmp/body.md' });
+  const stacked = adapter.createDraftPR({ branch: 'calm-sync/cap-def67890', base: 'calm-sync/cap-abc12345', title: 'feat: y', bodyFile: '/tmp/body.md' });
+  assert.ok(stacked.argv.includes('calm-sync/cap-abc12345'));
   assert.equal(pr.argv[1], 'pr');
   assert.equal(pr.argv.includes('--draft'), true);
   assert.equal(pr.argv.includes('--label'), true);

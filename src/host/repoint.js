@@ -1,28 +1,27 @@
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import { loadProfile, resolveSecret } from '../config.js';
-import { git } from '../git/util.js';
+import { git, isAncestor } from '../git/util.js';
 import { planRepoint } from '../repoint.js';
 import { createApproval } from '../state/approvals.js';
 import { StateStore } from '../state/store.js';
+import { verifyCapability } from '../verify/verifier.js';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const diffHash = (work, base, head) => createHash('sha256').update(
   git(work, ['diff', `${base}..${head}`]),
 ).digest('hex');
 
-function verifyCommands(work, commands, timeoutMs) {
-  return (commands ?? []).map((command) => {
-    const [binary, ...args] = String(command).split(/\s+/);
-    const result = spawnSync(binary, args, { cwd: work, encoding: 'utf8', shell: false, timeout: timeoutMs });
-    if (result.error || result.status !== 0) {
-      throw new Error(`repoint verification failed: ${command} — ${(result.stderr ?? result.stdout ?? '').trim().slice(0, 500)}`);
-    }
-    return { command, ok: true };
-  });
+function loadManifest(root, profile) {
+  try {
+    const path = resolve(root, profile.private_capabilities ?? 'config/private-capabilities.example.json');
+    if (!existsSync(path)) return {};
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return {};
+  }
 }
 
 // Plan §6.3 prepare phase: rebase/sign/verify every published descendant and
@@ -34,7 +33,7 @@ export function prepareRepoint({
   const store = new StateStore(storePath);
   const { profile } = loadProfile(profilePath, env);
   const capabilities = Object.values(store.data.capabilities);
-  const plan = planRepoint({ capabilities, parentId });
+  const plan = planRepoint({ capabilities, parentId, prs: store.data.prs });
   const gates = plan.descendants;
   const baseName = profile.default_branch ?? 'main';
   const upstream = mainSha ?? profile.repoint?.mainSha ?? store.data.prs[parentId]?.baseSha;
@@ -46,10 +45,14 @@ export function prepareRepoint({
   const prepared = [];
   let parentHead = upstream;
   const artifactsRoot = resolve(root, '.state/artifacts');
+  const privateManifest = loadManifest(root, profile);
   for (const [index, gate] of gates.entries()) {
     const cap = capabilities.find((item) => item.id === gate.id);
     const newBase = gate.direct ? upstream : parentHead;
-    if (!gate.published || !cap?.bundle) {
+    if (gate.releasePath || !cap?.bundle) {
+      // BLOCKED / PARENT_CLOSED stay on their human release path: persist the
+      // new base only, never rebase into approval. Unbuilt descendants have
+      // no bundle to rewrite yet and rebuild later on the persisted base.
       store.setCapability(gate.id, { baseBranch: gate.direct ? baseName : `calm-sync/${gates[index - 1]?.id}`, newBaseSha: newBase }, 'host');
       continue;
     }
@@ -63,8 +66,12 @@ export function prepareRepoint({
       git(work, ['reset', '--hard', cap.branch]);
       const oldHead = git(work, ['rev-parse', cap.branch]);
       if (oldHead !== cap.finalSha) throw new Error(`bundle head ${oldHead} differs from approved ${cap.finalSha}`);
+      const oldBase = cap.oldBaseSha ?? cap.baseSha;
+      if (!oldBase || !isAncestor(work, oldBase, cap.branch)) {
+        throw new Error(`old base ${oldBase} is not an ancestor of ${cap.branch}; refusing to rebase`);
+      }
       git(work, ['fetch', objectsRepo ?? profile.private_remote, `${newBase}:refs/heads/repoint-base`]);
-      git(work, ['rebase', '--onto', newBase, cap.oldBaseSha ?? cap.baseSha, cap.branch]);
+      git(work, ['rebase', '--onto', newBase, oldBase, cap.branch]);
 
       const signing = profile.commit_signing ?? 'none';
       if (signing !== 'none') {
@@ -77,8 +84,22 @@ export function prepareRepoint({
         for (const sha of range) git(work, ['verify-commit', sha]);
       }
 
-      const commands = verifyCommands(work, profile.verification?.hostCommands, profile.limits?.perCapabilityTimeoutMs);
       const newHead = git(work, ['rev-parse', cap.branch]);
+      const verification = verifyCapability({
+        work, baseSha: newBase, finalSha: newHead,
+        protectedPaths: profile.protected_paths ?? [],
+        privateManifest,
+        commands: profile.verification?.hostCommands ?? [],
+      });
+      if (!verification.ok) {
+        const why = [
+          ...(verification.protectedHits.length ? [`protected paths: ${verification.protectedHits.join(', ')}`] : []),
+          ...(verification.privateOverlaps.length ? ['private-only hunk overlap'] : []),
+          ...verification.commands.filter((c) => c.exitCode !== 0).map((c) => `${c.command} exited ${c.exitCode}`),
+        ].join('; ');
+        throw new Error(`repoint verification failed: ${why || 'verification failed'}`);
+      }
+      const commands = verification.commands.map((item) => ({ command: item.command, ok: true }));
       const newDiffHash = diffHash(work, newBase, newHead);
       const dir = resolve(artifactsRoot, cap.id);
       mkdirSync(dir, { recursive: true });
@@ -101,7 +122,9 @@ export function prepareRepoint({
         state: 'AWAITING_APPROVAL', finalSha: newHead, diffHash: newDiffHash,
         baseSha: newBase, oldBaseSha: cap.baseSha, branch: cap.branch, bundle,
         approval, approvalKind: 'repoint',
-        verification: { ok: true, commands },
+        priorState: cap.state,
+        repointReturnState: cap.state === 'AWAITING_DECISION' ? 'AWAITING_DECISION' : (cap.returnState ?? 'PR_CREATED'),
+        verification: { ok: true, hash: verification.hash, files: verification.files, commands },
       }, 'verifier');
       store.setIntent(`repoint:${cap.id}`, {
         capability: cap.id, expectedOld: oldHead, expectedNew: newHead,

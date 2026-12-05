@@ -1,5 +1,5 @@
 import { redactSecrets } from '../config.js';
-import { GatewayClient } from '../llm/gateway-client.js';
+import { BudgetExceeded, GatewayClient } from '../llm/gateway-client.js';
 import { validateSchema } from '../llm/schema.js';
 
 class GatewayRouter {
@@ -23,6 +23,8 @@ export class Agents {
     this.store = store;
     this.capturePrompts = capturePrompts;
     this.calls = [];
+    this.budget = profile?.limits?.runBudgetTokens ?? Infinity;
+    this.spentTokens = 0;
   }
 
   async run(roleId, input, { capability, channel = 'pipeline' } = {}) {
@@ -35,9 +37,17 @@ export class Agents {
       data: input,
       messages: inbox.map(({ from, kind, payload }) => ({ from, kind, payload })),
     });
+    const estimate = Math.ceil((role.prompt.length + user.length) / 4);
+    if (this.spentTokens + estimate > this.budget) {
+      throw new BudgetExceeded('run token budget exhausted before request', { spent: this.spentTokens, estimate });
+    }
     const result = await this.router.extract({ role, system: role.prompt, user, schema: role.schema, capability });
     const errors = validateSchema(result.data, role.schema);
     if (errors.length) throw new Error(`agent ${roleId} returned invalid output: ${errors.join(', ')}`);
+    this.spentTokens += result.usage?.total_tokens ?? 0;
+    if (this.spentTokens > this.budget) {
+      throw new BudgetExceeded('run token budget exhausted', { spent: this.spentTokens });
+    }
     if (this.trace && this.store && capability) {
       const durationMs = Date.now() - started;
       const tokens = result.usage?.total_tokens ?? 0;

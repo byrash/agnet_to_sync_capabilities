@@ -58,4 +58,9 @@ export const api = {
     if (!response.ok) throw new Error(`artifact ${file} unavailable`);
     return response.text();
   },
+  artifactBlob: async (id, file) => {
+    const response = await fetch(api.artifactUrl(id, file), { headers: { authorization: `Bearer ${TOKEN}` } });
+    if (!response.ok) throw new Error(`artifact ${file} unavailable`);
+    return response.blob();
+  },
 };

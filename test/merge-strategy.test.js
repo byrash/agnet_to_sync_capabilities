@@ -27,6 +27,33 @@ test('squash merge yields the single landed commit on main', () => {
   }
 });
 
+test('multi-commit PR squashed to one landed commit is not misread as rebase-merge', () => {
+  const fixture = makeFixture();
+  try {
+    git(fixture.work, ['checkout', 'feature']);
+    git(fixture.work, ['config', 'user.email', 'sync@localhost']);
+    git(fixture.work, ['config', 'user.name', 'CALM Sync']);
+    writeFileSync(join(fixture.work, 'docs/second.md'), 'second commit\n');
+    git(fixture.work, ['add', '-A']);
+    git(fixture.work, ['commit', '-m', 'feat: second PR commit']);
+    const prCommits = git(fixture.work, ['rev-list', '--reverse', `${fixture.baseSha}..feature`])
+      .split('\n').filter(Boolean).map((sha) => ({ sha }));
+    assert.equal(prCommits.length, 2);
+    git(fixture.work, ['checkout', 'main']);
+    git(fixture.work, ['merge', '--squash', 'feature']);
+    git(fixture.work, ['commit', '-m', 'fix: combined capability (#42)']);
+    const mergeSha = git(fixture.work, ['rev-parse', 'HEAD']);
+    const result = extractLanded({
+      repo: fixture.work, mergeSha, baseSha: fixture.baseSha, prCommits,
+    });
+    assert.equal(result.strategy, 'squash');
+    assert.equal(result.complete, true);
+    assert.deepEqual(result.landedShas, [mergeSha]);
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
 test('merge commit preserves only non-merge commits when replay tree matches', () => {
   const fixture = makeFixture();
   try {

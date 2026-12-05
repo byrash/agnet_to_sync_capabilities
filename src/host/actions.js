@@ -1,5 +1,9 @@
-import { resolve } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { loadProfile } from '../config.js';
+import { git } from '../git/util.js';
+import { ownersForPaths, parseCodeowners } from '../policy/codeowners.js';
 import { GitHubAdapter } from '../adapters/github.js';
 import { validateApproval } from '../state/approvals.js';
 import { retry, transition } from '../state/machine.js';
@@ -21,6 +25,7 @@ function approvalTuple(cap) {
   return {
     capability: cap.id, finalSha: cap.finalSha, diffHash: cap.diffHash,
     baseSha: cap.baseSha, planVersion: cap.plan?.version,
+    kind: cap.approvalKind ?? 'create',
   };
 }
 
@@ -50,7 +55,7 @@ export function submitApprovedCapability({ storePath, profilePath, capability, a
     title: cap.subject ?? cap.id,
     bodyFile: resolve(root, '.state/artifacts', cap.id, 'pr-body.md'),
   });
-  const chain = planRepoint({ capabilities: Object.values(store.data.capabilities), parentId: cap.id });
+  const chain = planRepoint({ capabilities: Object.values(store.data.capabilities), parentId: cap.id, prs: store.data.prs });
   if (!chain.canPush) throw new Error(`descendants lack a recorded lease: ${chain.blocked.join(', ')}`);
   if (apply) {
     return applySubmission({
@@ -71,20 +76,75 @@ export function repointCapability({ storePath, profilePath, capability, apply = 
     return applyRepoint({ storePath, profilePath, parentId: capability, env, root });
   }
   const store = new StateStore(storePath);
-  const plan = planRepoint({ capabilities: Object.values(store.data.capabilities), parentId: capability });
+  const plan = planRepoint({ capabilities: Object.values(store.data.capabilities), parentId: capability, prs: store.data.prs });
   return { ...plan, applied: false };
 }
 
-export function decideCapability({ storePath, capability, decision, actor = 'human' }) {
+export function decideCapability({ storePath, capability, decision, actor = 'human', profilePath, env = process.env, root = FACTORY_ROOT, exec }) {
   const { store, cap } = loadCapability(storePath, capability);
   if (cap.state !== 'AWAITING_DECISION') throw new Error(`capability ${capability} is not awaiting a decision`);
   const returnState = cap.returnState ?? 'PLANNED';
-  const state = transition(cap.state, returnState, { reason: cap.reason });
-  const record = { text: String(decision ?? ''), actor, at: new Date().toISOString(), returnState };
-  store.setCapability(cap.id, { state, decision: record }, 'host');
-  store.appendAudit({ action: 'decision', capability: cap.id, actor, decision: record.text, returnState }, actor);
+  let reviewers = cap.reviewers ?? [];
+  let reviewerError = null;
+  if (cap.reason === 'REVIEWERS' && returnState === 'PR_CREATED') {
+    // A human resolving REVIEWERS must actually re-derive CODEOWNERS routing
+    // and request reviewers; only then may the capability return to PR_CREATED.
+    try {
+      if (!profilePath) throw new Error('profilePath is required to re-request reviewers');
+      const { profile } = loadProfile(profilePath, env);
+      const adapter = new GitHubAdapter({ profile, env, dryRun: false, exec });
+      adapter.assertWriteAllowed();
+      const prNumber = cap.privatePrNumber ?? cap.prNumber;
+      if (!prNumber) throw new Error('no private PR number recorded for reviewer request');
+      if (!cap.bundle || !cap.branch || !cap.baseSha || !cap.finalSha) {
+        throw new Error('bundle/base/final SHA missing for reviewer routing');
+      }
+      const scratch = mkdtempSync(join(tmpdir(), 'calm-sync-decide-'));
+      try {
+        const work = join(scratch, 'work');
+        git(scratch, ['init', work]);
+        git(work, ['fetch', cap.bundle, `refs/heads/${cap.branch}:refs/heads/${cap.branch}`]);
+        const changedPaths = git(work, ['diff', '--name-only', `${cap.baseSha}..${cap.finalSha}`])
+          .split('\n').filter(Boolean);
+        const codeownersPath = profile.pr?.codeownersPath ?? '.github/CODEOWNERS';
+        let text = '';
+        try { text = git(work, ['show', `${cap.baseSha}:${codeownersPath}`]); } catch { text = ''; }
+        if (!text) {
+          const fallback = resolve(root, codeownersPath);
+          if (existsSync(fallback)) text = readFileSync(fallback, 'utf8');
+        }
+        const owners = ownersForPaths(parseCodeowners(text), changedPaths);
+        if (!owners.length) throw new Error('no CODEOWNERS owners match the changed paths');
+        adapter.run(adapter.addReviewers(prNumber, owners), { cwd: work });
+        reviewers = owners;
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    } catch (error) {
+      reviewerError = error.message;
+    }
+  }
+  const state = reviewerError ? 'AWAITING_DECISION' : transition(cap.state, returnState, {
+    reason: cap.reason,
+    headSha: cap.headSha ?? cap.finalSha,
+    recordedRemoteSha: cap.recordedRemoteSha,
+  });
+  const record = {
+    text: String(decision ?? ''), actor, at: new Date().toISOString(),
+    returnState: reviewerError ? 'AWAITING_DECISION' : returnState,
+    ...(cap.reason === 'REVIEWERS' ? { reviewersRequested: !reviewerError, reviewers } : {}),
+  };
+  store.setCapability(cap.id, {
+    state, decision: record,
+    ...(reviewers.length ? { reviewers } : {}),
+    ...(reviewerError ? { findings: [{ severity: 'blocker', message: reviewerError }] } : {}),
+  }, 'host');
+  store.appendAudit({
+    action: 'decision', capability: cap.id, actor, decision: record.text,
+    returnState: record.returnState, reviewers, reviewerError,
+  }, actor);
   store.save();
-  return { capability: cap.id, state, decision: record };
+  return { capability: cap.id, state, decision: record, reviewers, reviewerError };
 }
 
 export function retryCapability({ storePath, capability, actor = 'human' }) {

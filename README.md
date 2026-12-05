@@ -1,6 +1,6 @@
 # CALM Sync Factory
 
-OSS → private capability sync with a multi-agent orchestration engine, a loopback UI and a SQLite coordination state service. This is a working local implementation of the early plan phases; the remote-write seams and some plan sections are still gated or out of scope (see the last section).
+OSS → private capability sync with a multi-agent orchestration engine, a loopback UI and a SQLite coordination state service. This is a working local implementation; remote writes are gated and several plan sections are still pending — see `docs/STATUS_AND_PENDING.md` for the detailed, audited register (the signed-off plan itself is `docs/PLAN_v4.1.md`).
 
 ## Start everything in Docker
 
@@ -22,7 +22,7 @@ The API writes a random per-run token to `.state/ui-token`, injects it into the 
 Other commands:
 
 ```bash
-npm test               # 86 tests, including full pipelines and the API
+npm test               # 89 tests, including full pipelines and the API
 npm run check          # validate profile, roles and LLM config
 npm run spike:bundle   # real git named-ref bundle → verify → fresh clone
 npm run spike:mcp      # bearer-token MCP tool server boundary
@@ -51,7 +51,7 @@ Agents coordinate through the state service's `messages` table (`src/state/messa
 - SQLite (`node:sqlite`) with forward-only schema versions, WAL, hashed audit chain, `VACUUM INTO` backup and a tested restore path. Git + artifacts remain the rebuildable source of truth.
 - Builder mode `local` uses a host scratch clone. Mode `typed` (`profile.build.mode = "typed"`) routes work through the validated tools on the host. Mode `container` starts one ephemeral non-root builder container per capability on an internal sandbox network (no egress, no host socket, no credentials), drives it only through the policy kernel (`POST /execute` on loopback), and lets the container itself clone the seed, apply each landed patch, commit with landed author/message/trailers and bundle; the trusted host then imports, signs and verifies that bundle. The seed is built in a scratch clone so neither checkout is ever written to, and a distinct private base is preserved via a combined seed mirror (private base plus fetched OSS objects).
 - `run_lock`, `submit_lock` and `mutation_lock` have owner, heartbeat, expiry and takeover.
-- 72-hour version quarantine, signed-tip approval binding, and Docker adapter argv plans that reject host-socket mounts are all implemented.
+- Signed-tip approval binding (hash covers expiry/actor/kind) and Docker argv plans that reject host-socket mounts are implemented. The 72-hour rule exists as a tested evaluator (`src/version/quarantine.js`) but is **not yet wired** into version collection/resolution (STATUS_AND_PENDING P1-1).
 - **No DinD.** There are no TestContainers in the target integration tests, so the sidecar was removed; host Docker remains the only daemon used by the orchestrator.
 
 ## Internal LLM gateway
@@ -68,9 +68,9 @@ Agents never know the upstream provider details. They call the internal gateway 
 
 The UI's **Observability** tab shows a trace timeline (OTel-shaped `traceId`/`spanId`/capability spans), agent calls with model/tokens/timing, budget totals and audit status. `GET /api/events`, `/api/calls` and `/api/observability` expose the same data.
 
-Prompt/response payload capture is **off by default** (`data_governance.capture_prompts: false`); enable it in the UI config to inspect exactly what was sent to the model. Captured text is redacted before storage. Hashes, model, tokens and timings are always recorded.
+Prompt/response payload capture is **off by default** at both layers: the agent layer follows `data_governance.capture_prompts: false` in the profile, and the gateway service only stores payloads when `CALM_SYNC_CAPTURE_PROMPTS=1`. Captured text is redacted before storage. Hashes, model, tokens and timings are always recorded. (Known duplicate: gateway-service and agent-layer call rows are separate records for one call — STATUS_AND_PENDING P1-6.)
 
-Build and verification logs are written per capability to `.state/artifacts/<cap>/` (`plan.md`, `evidence.json`, `builds.json` with full command output, `logs.txt`, `commit.bundle`) and surfaced through `/api/artifacts/:id/:file` and the UI's Capabilities and Observability screens. All of this lives in the shared `state-data` volume, so it survives container restarts.
+Build and verification logs are written per capability to `.state/artifacts/<cap>/` (`plan.md`, `evidence.json`, `builds.json`, `logs.txt`, `commit.bundle`; command output is truncated to 4000 chars per command) and surfaced through `/api/artifacts/:id/:file` and the UI's Capabilities and Observability screens. All of this lives in the shared `state-data` volume, so it survives container restarts.
 
 Set `observability.otlpEndpoint` to export spans to `<endpoint>/v1/traces` as OTLP/HTTP JSON at the end of a run; export failures are recorded as error spans and never fail the run. `GET /api/alerts` flags stuck locks, ageing quarantine, long approval waits and gap states. See `docs/RUNBOOK.md` for incidents, security notes and the external spikes still to run against real infrastructure.
 
@@ -97,4 +97,4 @@ Landed-commit extraction follows §6.1: squash → one landed commit; merge comm
 - GitHub discovery is implemented with pagination, ETag, completeness flags and all three merge strategies; backfill is capped by `discovery.since` rather than the older fixed-50 default. Missing OSS objects from a fork still require the host to fetch them before extraction.
 - Container mode must run from the trusted host orchestrator/CLI with Docker access and the Compose policy kernel running (`CALM_SYNC_KERNEL_TOKEN` matching the kernel). The Compose `orchestrator` container intentionally has no Docker socket, so it cannot spawn sibling builders; use `local`/`typed` modes inside Compose or the host CLI for `container` mode. Verification still runs on the trusted host.
 - Real private repo, scoped GitHub token and signing key. Current fixtures use `../architecture-as-code` for both OSS and private paths and `commit_signing: none`.
-- Remaining §13 hardening: external audit anchoring and filesystem/volume encryption are host-infrastructure tasks; OTLP export, alerts and the runbook are implemented. Spikes 2/3/6/8 have local fixture coverage via `npm run spike:remote`, `spike:repoint`, `spike:topology`, `spike:version`; spikes 2/3/5/6/8 must still be re-run against real credentials and infrastructure.
+- Remaining §13 hardening: external audit anchoring and filesystem/volume encryption are host-infrastructure tasks; OTLP export, alerts and the runbook are implemented. Spikes 2/3 have local fixture coverage via `npm run spike:remote` / `spike:repoint`; `spike:topology` is Compose string checks and `spike:version` runs unit tests only. Spikes 2/3/5/6/8 must still be re-run against real credentials and infrastructure. Full detail: `docs/STATUS_AND_PENDING.md`.

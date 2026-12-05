@@ -185,8 +185,9 @@ async function processCapability({ capability, ctx }) {
   }, 'host');
   store.save();
 
+  const initialPlanVersion = existing?.plan?.version ? existing.plan.version + 1 : 1;
   let plan = await planCapability({
-    capability, dag, agents, protectedPaths: profile.protected_paths ?? [], version: 1,
+    capability, dag, agents, protectedPaths: profile.protected_paths ?? [], version: initialPlanVersion,
   });
   let review = await reviewPlan({ plan, agents });
   for (let cycle = 0; cycle < 2 && review.verdict === 'reject'; cycle += 1) {
@@ -208,7 +209,8 @@ async function processCapability({ capability, ctx }) {
   trace.span(capability.id, 'plan', { version: plan.version, review: review.verdict });
   const planned = transition(transition('DISCOVERED', 'PLANNED', {}), 'PLAN_APPROVED', {});
   const classification = classify({
-    repo, baseSha, landedSha: capability.sha,
+    repo, baseSha, landedSha: capability.sha, landedShas: capability.landedShas,
+    capabilityFiles: capability.files,
     protectedPaths: profile.protected_paths ?? [], scratchRoot,
   });
 
@@ -301,7 +303,8 @@ async function processCapability({ capability, ctx }) {
       state: 'AWAITING_APPROVAL', plan, conflictClass: classification.conflictClass,
       baseSha, finalSha: built.finalSha, diffHash: built.diffHash,
       branch: built.branch, bundle, approval,
-      mergeStrategy: capability.mergeStrategy, prNumber: capability.prNumber,
+      mergeStrategy: capability.mergeStrategy, ossPrNumber: capability.prNumber ?? null,
+      prNumber: capability.prNumber,
       evidence: capability.evidence, evidenceSummary: capability.evidenceSummary,
       landedShas: capability.landedShas,
       body: capability.body, subject: capability.subject,

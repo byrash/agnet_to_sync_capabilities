@@ -44,7 +44,13 @@ export function loadProfile(path, env = process.env) {
       throw new Error(`profile is missing required key: ${key}`);
     }
   }
-  if (!/^https:\/\//.test(profile.private_remote)) {
+  let remoteUrl;
+  try {
+    remoteUrl = new URL(profile.private_remote);
+  } catch {
+    throw new Error('private_remote must be an HTTPS URL; never embed credentials or a local path');
+  }
+  if (remoteUrl.protocol !== 'https:' || remoteUrl.username || remoteUrl.password || remoteUrl.search || remoteUrl.hash) {
     throw new Error('private_remote must be an HTTPS URL; never embed credentials or a local path');
   }
   if (!profile.llm.gateway) throw new Error('profile.llm.gateway is required');

@@ -37,6 +37,9 @@ export function createStateServer({ store, tokens } = {}) {
     admin: process.env.ADMIN_TOKEN ?? '',
     executor: process.env.EXECUTOR_TOKEN ?? '',
   };
+  if (authTokens.admin && authTokens.admin === authTokens.executor) {
+    throw new Error('state-service admin and executor tokens must differ');
+  }
   return http.createServer(async (request, response) => {
     try {
       const path = new URL(request.url, 'http://localhost').pathname;

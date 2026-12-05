@@ -15,6 +15,7 @@ invalid @not a user
   assert.deepEqual(ownersForPaths(rules, ['cli/a.ts']), ['@carol']);
   assert.deepEqual(ownersForPaths(rules, ['cli/b.ts']), ['@bob']);
   assert.deepEqual(ownersForPaths(rules, ['docs/readme.md']), []);
+  assert.deepEqual(ownersForPaths(rules, ['root.ts']), ['@bob']);
 });
 
 test('reviewer and stack commands are argv arrays with safe values', () => {

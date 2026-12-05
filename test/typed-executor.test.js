@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { executeTool, ToolRejected } from '../src/tools/typed-executor.js';
+import { buildTypedCapability } from '../src/build/typed-builder.js';
 import { createToolServer } from '../src/tools/mcp-server.js';
 import { git, makeFixture } from './helpers/git-fixture.js';
 
@@ -89,6 +90,37 @@ test('typed tools reject path escapes, unknown capabilities and protected paths'
     assert.throws(() => executeTool({ tool: 'run_verification', args: { commands: ['rm -rf /'] } }, ctx.ctx), /command is not in the allowlist/);
   } finally {
     rmSync(ctx.fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('typed builder preserves each landed commit author and message', () => {
+  const fixture = makeFixture();
+  let built;
+  try {
+    git(fixture.work, ['checkout', 'feature']);
+    git(fixture.work, ['config', 'user.email', 'ada@example.com']);
+    git(fixture.work, ['config', 'user.name', 'Ada Lovelace']);
+    writeFileSync(join(fixture.work, 'docs/second.md'), 'second\n');
+    git(fixture.work, ['add', '-A']);
+    git(fixture.work, ['commit', '-m', 'feat: second landed commit', '-m', 'Body line kept.']);
+    const secondSha = git(fixture.work, ['rev-parse', 'HEAD']);
+    git(fixture.work, ['push', 'origin', 'feature']);
+    built = buildTypedCapability({
+      repo: fixture.origin, baseSha: fixture.baseSha, landedSha: secondSha,
+      capability: {
+        id: 'cap-typed1234', landedShas: [fixture.landedSha, secondSha], planVersion: 1,
+      },
+      profile: { pr: { branch_prefix: 'calm-sync/' }, commit_signing: 'none', protected_paths: [] },
+    });
+    const subjects = git(built.work, ['log', '--reverse', '--format=%s', `${fixture.baseSha}..${built.finalSha}`])
+      .split('\n').filter(Boolean);
+    assert.equal(subjects.length, 2);
+    assert.match(git(built.work, ['log', '-1', '--format=%B', built.finalSha]), /Body line kept/);
+    assert.match(git(built.work, ['log', '-1', '--format=%an <%ae>', built.finalSha]), /Ada Lovelace <ada@example\.com>/);
+    assert.match(git(built.work, ['log', '-1', '--format=%b', built.finalSha]), new RegExp(`OSS-Commit: ${secondSha}`));
+  } finally {
+    if (built?.scratch) rmSync(built.scratch, { recursive: true, force: true });
+    rmSync(fixture.root, { recursive: true, force: true });
   }
 });
 

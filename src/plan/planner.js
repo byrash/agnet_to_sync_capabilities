@@ -10,6 +10,7 @@ export async function planCapability({ capability, dag, agents, protectedPaths, 
     projects: capability.projects ?? [],
     hints: capability.hints ?? [],
     decision: capability.decision ?? null,
+    evidenceSummary: capability.evidenceSummary ?? null,
   }, { capability: capability.id });
   const parents = dag.hard.filter((edge) => edge.to === capability.id).map((edge) => edge.from);
   return {
@@ -49,6 +50,8 @@ export async function reviewDiscovery({ capability, agents }) {
     sha: capability.sha,
     subject: sanitize(capability.subject),
     files: capability.files ?? [],
+    evidenceSummary: capability.evidenceSummary ?? null,
+    extractionComplete: capability.extractionComplete ?? null,
   }, { capability: capability.id });
   return { verdict: result.data.verdict, findings: result.data.findings };
 }

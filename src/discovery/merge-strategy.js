@@ -42,14 +42,42 @@ export function extractLanded({ repo, mergeSha, baseSha, prCommits = [], scratch
     }
   }
 
-  if (commits.length > 1) {
-    let landedRange;
-    try {
-      const upstream = baseSha ?? parents[0];
-      landedRange = git(repo, ['rev-list', '--first-parent', `${upstream}..${mergeSha}`])
-        .split('\n').filter(Boolean);
-    } catch (error) {
-      return result('rebase-merge', { reason: `cannot read landed range: ${error.message}` });
+  if (parents.length === 1) {
+    // A one-parent landed tip is ambiguous from the commit count alone: a
+    // squash lands exactly one commit, while a rebase-merge lands one commit
+    // per PR commit. Decide from the first-parent range instead of assuming
+    // that multiple PR commits imply rebase-merge (a multi-commit PR can be
+    // squashed). The upstream is the first PR commit's parent when available;
+    // the caller-supplied base SHA is only a fallback because a post-merge
+    // base SHA would make the range empty.
+    const nonMerge = commits.filter((commit) => (commit.parents?.length ?? 1) < 2);
+    let landedRange = null;
+    let rangeError = null;
+    const candidates = [];
+    if (nonMerge.length) {
+      try {
+        const firstParents = git(repo, ['rev-list', '--parents', '-n', '1', nonMerge[0].sha]).trim().split(/\s+/).slice(1);
+        if (firstParents.length === 1) candidates.push(firstParents[0]);
+      } catch (error) {
+        rangeError = error;
+      }
+    }
+    if (baseSha && baseSha !== mergeSha && !candidates.includes(baseSha)) candidates.push(baseSha);
+    candidates.push(parents[0]);
+    for (const upstream of candidates) {
+      try {
+        const range = git(repo, ['rev-list', '--first-parent', '--reverse', `${upstream}..${mergeSha}`])
+          .split('\n').filter(Boolean);
+        if (range.length) { landedRange = range; break; }
+      } catch (error) {
+        rangeError = error;
+      }
+    }
+    if (!landedRange) {
+      return result('unknown', { reason: `cannot read landed range: ${rangeError?.message ?? 'empty range'}` });
+    }
+    if (landedRange.length === 1) {
+      return result('squash', { complete: true, landedShas: [mergeSha] });
     }
     const patches = new Map();
     for (const sha of landedRange) {
@@ -59,20 +87,20 @@ export function extractLanded({ repo, mergeSha, baseSha, prCommits = [], scratch
       patches.get(id).push(sha);
     }
     const mapped = [];
-    for (const commit of commits) {
+    for (const commit of nonMerge) {
       let id;
       try {
         id = patchId(repo, commit.sha);
       } catch (error) {
         return result('rebase-merge', { reason: `PR commit ${commit.sha} is not available locally: ${error.message}` });
       }
-      const candidates = patches.get(id) ?? [];
-      if (candidates.length !== 1) {
+      const matches = patches.get(id) ?? [];
+      if (matches.length !== 1) {
         return result('rebase-merge', {
-          reason: `patch-id mapping for ${commit.sha} has ${candidates.length} matches; never guess a landed SHA`,
+          reason: `patch-id mapping for ${commit.sha} has ${matches.length} matches; never guess a landed SHA`,
         });
       }
-      mapped.push(candidates[0]);
+      mapped.push(matches[0]);
     }
     if (new Set(mapped).size !== mapped.length) {
       return result('rebase-merge', { reason: 'duplicate landed commit in patch-id mapping' });

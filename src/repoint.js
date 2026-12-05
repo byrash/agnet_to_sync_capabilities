@@ -14,11 +14,13 @@ function descendantsOf(capabilities, parentId) {
   return found;
 }
 
-export function planRepoint({ capabilities, parentId, mainSha = 'origin/main' }) {
+export function planRepoint({ capabilities, parentId, mainSha = 'origin/main', prs = {} }) {
   const ids = descendantsOf(capabilities, parentId);
   const descendants = ids.map((id) => capabilities.find((cap) => cap.id === id)).filter(Boolean);
   const gates = descendants.map((cap, index) => {
-    const published = Boolean(cap.prNumber);
+    // Publication is a private-repo fact (a prs row / private PR number), not
+    // cap.prNumber: before submission that field holds the OSS PR number.
+    const published = Boolean(prs[cap.id]?.number || cap.privatePrNumber || cap.prUrl || cap.submittedAt);
     const direct = index === 0;
     const releasePath = ['BLOCKED', 'PARENT_CLOSED'].includes(cap.state);
     return {
@@ -26,6 +28,7 @@ export function planRepoint({ capabilities, parentId, mainSha = 'origin/main' })
       state: cap.state,
       published,
       direct,
+      releasePath,
       needsFreshApproval: published && !releasePath,
       newBase: direct ? mainSha : `<rewritten-parent-head:${descendants[index - 1]?.id}>`,
       lease: cap.recordedRemoteSha ?? null,

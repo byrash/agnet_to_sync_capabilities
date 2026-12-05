@@ -27,9 +27,9 @@ The orchestrator container is `--rm`; it exits after the run. All durable state 
 | Partial chain rewrite | Inspect `mutation_intents` in SQLite. If remote head equals intended new SHA, continue base edits; if it still equals old SHA, retry the approved push with the recorded lease; anything else stops for a human. |
 | Unknown branch lease | Never adopt or overwrite. `submit-approved` stops; resolve the remote branch manually, then re-approve. |
 | Token rotation | Update `CALM_SYNC_LLM_TOKEN` (internal gateway), `CALM_SYNC_GATEWAY_AUTH` (upstream headers) and `GH_TOKEN` as host env/secrets. Remote writes also need `CALM_SYNC_ALLOW_REMOTE_WRITE=1`. Do not put tokens in the profile. |
-| Quarantine ageing | 72h quarantined capabilities re-evaluate at run start. If a version stays young, keep the capability quarantined; do not install or test its dependency code. |
+| Quarantine ageing | Due `QUARANTINED` rows are released to `PLANNED` at run start. Note the 72h evaluator is not yet wired into version collection (STATUS_AND_PENDING P1-1), so rows only reach quarantine if set manually/by future wiring; never install or test code for a young version. |
 | DB restore | `StateStore.backup(path)` uses `VACUUM INTO`. Stop writers, restore the file into the `state-data` volume, restart Compose, and check `/api/status` (`auditValid: true`) plus `schema_version`. |
-| Gateway outage | The internal gateway retries 429/5xx; a prolonged outage leaves `EVIDENCE_INCOMPLETE` or failed calls. Check `GET /health` on `llm-gateway`, upstream URL/headers, and re-run. |
+| Gateway outage | The internal gateway retries 429/5xx; a prolonged outage fails agent calls and currently aborts the run (per-capability containment is pending, STATUS_AND_PENDING P1-6). Check `GET /health` on `llm-gateway`, upstream URL/headers, fix, and re-run — persisted states resume. |
 
 ## Security notes
 
@@ -39,4 +39,4 @@ The orchestrator container is `--rm`; it exits after the run. All durable state 
 
 ## External spikes still to run before production
 
-`npm run spike:bundle` and `npm run spike:mcp` run locally. Spikes 2 (remote push/PR matrix), 3 (chain repoint), 5 (scoped token), 6 (network/token isolation) and 8 (72h + hunk remap) have local fixture coverage in `test/submit.test.js`, `test/repoint-rewrite.test.js`, `test/gateway-service.test.js`, `test/quarantine.test.js` and `test/verifier.test.js`, but must be re-run against real credentials and infrastructure before enabling remote writes.
+`npm run spike:bundle` and `npm run spike:mcp` run locally. Spikes 2 (remote push/PR matrix) and 3 (chain repoint) have fixture coverage in `test/submit.test.js` and `test/repoint-rewrite.test.js`; spike 5 is presence/format checks (`spike:token`, fails until all inputs exist), spike 6 is Compose string checks plus MCP/kernel tests, and spike 8 is unit tests only (`test/quarantine.test.js`, `test/verifier.test.js`). All must be re-run against real credentials and infrastructure before enabling remote writes — see `docs/STATUS_AND_PENDING.md` §3.

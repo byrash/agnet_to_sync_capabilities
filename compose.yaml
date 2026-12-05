@@ -10,7 +10,7 @@ services:
       PORT: "8080"
       STATE_FILE: /app/.state/state.sqlite
       ADMIN_TOKEN: ${CALM_SYNC_STATE_ADMIN_TOKEN:-dev-only-change-me}
-      EXECUTOR_TOKEN: ${CALM_SYNC_EXECUTOR_TOKEN:-dev-only-change-me}
+      EXECUTOR_TOKEN: ${CALM_SYNC_EXECUTOR_TOKEN:-dev-executor-only-change-me}
     ports:
       - "127.0.0.1:8080:8080"
     networks: [factory-net]
@@ -41,6 +41,7 @@ services:
       CALM_SYNC_GATEWAY_URL: ${CALM_SYNC_GATEWAY_URL:-}
       CALM_SYNC_GATEWAY_AUTH: ${CALM_SYNC_GATEWAY_AUTH:-}
       CALM_SYNC_UPSTREAM_HEADERS_JSON: ${CALM_SYNC_UPSTREAM_HEADERS_JSON:-}
+      CALM_SYNC_CAPTURE_PROMPTS: ${CALM_SYNC_CAPTURE_PROMPTS:-}
     networks: [factory-net]
 
   ui-api:

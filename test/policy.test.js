@@ -28,6 +28,8 @@ test('unknown tools, commands and cross-capability evidence are rejected', () =>
 test('protected paths are detected with gitignore-style patterns', () => {
   assert.deepEqual(diffTouchesProtected(['.github/workflows/build.yml', 'cli/a.ts'], ctx.protectedPaths), ['.github/workflows/build.yml']);
   assert.deepEqual(diffTouchesProtected(['docs/security-insights.yml'], ctx.protectedPaths), ['docs/security-insights.yml']);
+  assert.deepEqual(diffTouchesProtected(['security-insights.yml'], ctx.protectedPaths), ['security-insights.yml']);
+  assert.deepEqual(diffTouchesProtected(['brand'], ctx.protectedPaths), ['brand']);
   const verdict = validateToolCall({ tool: 'apply_patch', args: { changedPaths: ['brand/logo.svg'] } }, ctx);
   assert.equal(verdict.ok, false);
   assert.match(verdict.reasons.join(' '), /protected/);

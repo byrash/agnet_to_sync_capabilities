@@ -29,6 +29,7 @@ export function createGatewayApp({
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   maxRetries = 2,
   timeoutMs = 60_000,
+  capturePrompts = env.CALM_SYNC_CAPTURE_PROMPTS === '1',
 } = {}) {
   if (!internalToken) throw new Error('internal gateway token is required');
   const store = new StateStore(storePath);
@@ -69,8 +70,8 @@ export function createGatewayApp({
       runId: body.metadata?.runId ?? 'gateway',
       capability, role, model: body.model ?? 'unknown', tokens: 0,
       requestHash, responseHash: null,
-      systemPrompt: redactSecrets(contentOf('system')),
-      userPayload: redactSecrets(contentOf('user')),
+      systemPrompt: capturePrompts ? redactSecrets(contentOf('system')) : null,
+      userPayload: capturePrompts ? redactSecrets(contentOf('user')) : null,
     });
 
     let lastError;

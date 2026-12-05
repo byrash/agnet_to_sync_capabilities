@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { StateStore } from '../src/state/store.js';
 import { createApproval } from '../src/state/approvals.js';
 import { applyRepoint, applySubmission } from '../src/host/submit.js';
+import { decideCapability } from '../src/host/actions.js';
 import { git, makeFixture } from './helpers/git-fixture.js';
 
 const exampleProfile = new URL('../config/profile.example.json', import.meta.url).pathname;
@@ -137,6 +138,33 @@ test('no CODEOWNERS match enters AWAITING_DECISION(REVIEWERS)', () => {
     assert.equal(cap.reason, 'REVIEWERS');
     assert.equal(cap.returnState, 'PR_CREATED');
     assert.equal(new StateStore(storePath).verifyAudit(), true);
+  } finally {
+    rmSync(ctx.fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('deciding REVIEWERS re-derives CODEOWNERS and requests reviewers before PR_CREATED', () => {
+  const ctx = setup();
+  try {
+    writeFileSync(join(ctx.root, '.github/CODEOWNERS'), 'docs/ @bob\n');
+    const storePath = join(ctx.fixture.root, 'state.sqlite');
+    const store = new StateStore(storePath);
+    setupCapability(ctx, store);
+    const submitted = applySubmission({
+      storePath, profilePath: ctx.profilePath, capability: 'cap-abc12345',
+      env, root: ctx.root, exec: fakeExec().exec, remoteOverride: ctx.fixture.origin,
+    });
+    assert.equal(submitted.state, 'AWAITING_DECISION');
+    writeFileSync(join(ctx.root, '.github/CODEOWNERS'), 'cli/ @alice @org/calm-team\n');
+    const fake = fakeExec();
+    const decided = decideCapability({
+      storePath, capability: 'cap-abc12345', decision: 'route to cli owners',
+      actor: 'alice', profilePath: ctx.profilePath, env, root: ctx.root, exec: fake.exec,
+    });
+    assert.equal(decided.state, 'PR_CREATED');
+    assert.deepEqual(decided.reviewers, ['@alice', '@org/calm-team']);
+    assert.ok(fake.edits.some((args) => args.includes('--add-reviewer')));
+    assert.equal(new StateStore(storePath).capability('cap-abc12345').state, 'PR_CREATED');
   } finally {
     rmSync(ctx.fixture.root, { recursive: true, force: true });
   }

@@ -55,6 +55,9 @@ export function approvalHash(approval) {
     planVersion: approval.planVersion,
     kind: approval.kind ?? 'create',
     nonce: approval.nonce,
+    actor: approval.actor ?? null,
+    createdAt: approval.createdAt ?? null,
+    expiresAt: approval.expiresAt ?? null,
   };
   return createHash('sha256').update(JSON.stringify(tuple)).digest('hex');
 }

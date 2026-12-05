@@ -46,6 +46,8 @@ test('profile rejects non-HTTPS private remotes', () => {
     const { profile } = loadProfile(example);
     writeFileSync(path, JSON.stringify({ ...profile, private_remote: '/Users/me/private-repo' }));
     assert.throws(() => loadProfile(path), /HTTPS URL/);
+    writeFileSync(path, JSON.stringify({ ...profile, private_remote: 'https://token:secret@github.com/org/private.git' }));
+    assert.throws(() => loadProfile(path), /HTTPS URL/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

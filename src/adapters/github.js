@@ -13,6 +13,12 @@ export class GitHubAdapter {
     this.dryRun = dryRun;
     this.allowWrite = env.CALM_SYNC_ALLOW_REMOTE_WRITE === '1';
     this.exec = exec;
+    this.repoSlug = '';
+    try {
+      const url = new URL(profile.private_remote ?? '');
+      const path = url.pathname.replace(/^\//, '').replace(/\.git$/, '');
+      if (url.hostname === 'github.com' && /^[^/\s]+\/[^/\s]+$/.test(path)) this.repoSlug = path;
+    } catch { /* non-GitHub remotes rely on cwd inference */ }
   }
 
   assertWriteAllowed() {
@@ -21,8 +27,9 @@ export class GitHubAdapter {
     if (!this.token) throw new Error('GH_TOKEN is required for remote writes');
   }
 
-  gh(args) {
+  gh(args, { cwd } = {}) {
     const result = this.exec('gh', args, {
+      cwd,
       encoding: 'utf8',
       env: { ...process.env, GH_TOKEN: this.token, GH_CONFIG_DIR: '' },
       shell: false,
@@ -46,16 +53,20 @@ export class GitHubAdapter {
     return result.stdout ?? '';
   }
 
-  listOwnPRs(state = 'open') {
-    const output = this.gh([
-      'pr', 'list', '--state', state, '--label', this.label,
-      '--json', 'number,url,headRefName,headRefOid,baseRefName',
-    ]);
+  listOwnPRs(state = 'open', { cwd } = {}) {
+    const args = ['pr', 'list', '--state', state, '--label', this.label];
+    // Without an explicit repo gh infers the repository from cwd, which for
+    // host processes is the factory repo — never the private target. Prefer
+    // the caller's scratch worktree (origin already set to private_remote);
+    // otherwise pin the slug derived from private_remote.
+    if (!cwd && this.repoSlug) args.push('--repo', this.repoSlug);
+    args.push('--json', 'number,url,headRefName,headRefOid,baseRefName');
+    const output = this.gh(args, { cwd });
     return JSON.parse(output).filter((pr) => String(pr.headRefName).startsWith(this.prefix));
   }
 
-  listOwnOpenPRs() {
-    return this.listOwnPRs('open');
+  listOwnOpenPRs(options) {
+    return this.listOwnPRs('open', options);
   }
 
   pushPlan({ branch, headSha, recordedRemoteSha }) {
@@ -91,7 +102,9 @@ export class GitHubAdapter {
 
   createDraftPR({ branch, base, title, bodyFile }) {
     if (!isArgvSafeBranch(branch)) throw new Error('invalid branch name');
-    if (!/^[A-Za-z0-9._-]+$/.test(base)) throw new Error('invalid base branch');
+    if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(base) || base.includes('..') || base.endsWith('/') || base.endsWith('.')) {
+      throw new Error('invalid base branch');
+    }
     return {
       argv: ['gh', 'pr', 'create', '--draft', '--base', base, '--head', branch,
         '--title', sanitizeTitle(title), '--body-file', bodyFile, '--label', this.label],

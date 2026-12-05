@@ -18,5 +18,8 @@ export function validateApproval(approval, expected, { now = Date.now() } = {}) 
   for (const key of ['capability', 'finalSha', 'diffHash', 'baseSha', 'planVersion']) {
     if (approval[key] !== expected[key]) return { ok: false, reason: `approval does not bind ${key}` };
   }
+  if (expected.kind !== undefined && (approval.kind ?? 'create') !== expected.kind) {
+    return { ok: false, reason: 'approval kind mismatch' };
+  }
   return { ok: true };
 }

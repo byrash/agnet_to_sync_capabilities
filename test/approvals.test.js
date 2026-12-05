@@ -12,6 +12,8 @@ test('approval binds the artifact tuple and expires', () => {
   assert.equal(validateApproval(approval, expected).ok, true);
   assert.equal(validateApproval(approval, { ...expected, baseSha: 'd'.repeat(40) }).ok, false);
   assert.equal(validateApproval({ ...approval, hash: 'tampered' }, expected).ok, false);
+  assert.equal(validateApproval({ ...approval, expiresAt: '2999-01-01T00:00:00.000Z' }, expected).ok, false);
+  assert.equal(validateApproval(approval, { ...expected, kind: 'repoint' }).ok, false);
   assert.equal(validateApproval(approval, expected, { now: Date.parse(approval.expiresAt) + 1 }).ok, false);
   assert.equal(validateApproval(null, expected).reason, 'missing approval');
 });

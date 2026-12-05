@@ -37,8 +37,12 @@ function validateProfileCandidate(profile) {
   for (const [name, value] of Object.entries(profile.llm?.headers ?? {})) {
     if (!secretReference(value)) throw new Error(`llm.headers.${name} must be a \${ENV_VAR} reference, never a literal secret`);
   }
-  if (profile.signing_key_ref !== undefined && !secretReference(profile.signing_key_ref)) {
+  if (profile.signing_key_ref !== undefined && profile.signing_key_ref !== '' && !secretReference(profile.signing_key_ref)) {
     throw new Error('signing_key_ref must be a ${ENV_VAR} reference, never a literal key');
+  }
+  if (profile.builder?.kernelTokenRef !== undefined && profile.builder.kernelTokenRef !== ''
+    && !secretReference(profile.builder.kernelTokenRef)) {
+    throw new Error('builder.kernelTokenRef must be a ${ENV_VAR} reference, never a literal token');
   }
 }
 
@@ -242,16 +246,13 @@ export function createApp({
     }
   };
 
-  const guarded = (name, handler) => action((request) => {
-    let submit = null;
-    let mutation = null;
+  const guarded = (lockNames, handler) => action((request) => {
+    const acquired = [];
     try {
-      submit = name === 'submit' ? locks.acquire('submit_lock') : null;
-      mutation = locks.acquire('mutation_lock');
+      for (const name of lockNames(request)) acquired.push(locks.acquire(name));
       return handler(request);
     } finally {
-      mutation?.release();
-      submit?.release();
+      for (const handle of acquired.reverse()) handle.release();
     }
   });
 
@@ -259,7 +260,7 @@ export function createApp({
     storePath: resolvedStore, capability: request.params.id, actor: request.get('x-actor') ?? 'human',
   })));
 
-  app.post('/api/submit-approved/:id', guarded('submit', (request) => submitApprovedCapability({
+  app.post('/api/submit-approved/:id', guarded(() => ['submit_lock', 'mutation_lock'], (request) => submitApprovedCapability({
     storePath: resolvedStore, profilePath: resolvedProfile, capability: request.params.id,
     apply: request.query.apply === '1', env,
   })));
@@ -267,17 +268,21 @@ export function createApp({
   app.post('/api/decide/:id', action((request) => decideCapability({
     storePath: resolvedStore, capability: request.params.id,
     decision: request.body?.decision, actor: request.get('x-actor') ?? 'human',
+    profilePath: resolvedProfile, env, root,
   })));
 
-  app.post('/api/prepare-repoint/:id', guarded('prepare', (request) => prepareRepointCapability({
+  app.post('/api/prepare-repoint/:id', guarded(() => ['run_lock', 'mutation_lock'], (request) => prepareRepointCapability({
     storePath: resolvedStore, profilePath: resolvedProfile, capability: request.params.id,
     env, root, mainSha: request.body?.mainSha,
   })));
 
-  app.post('/api/repoint/:id', guarded('repoint', (request) => repointCapability({
-    storePath: resolvedStore, profilePath: resolvedProfile, capability: request.params.id,
-    apply: request.query.apply === '1', env, root,
-  })));
+  app.post('/api/repoint/:id', guarded(
+    (request) => (request.query.apply === '1' ? ['submit_lock', 'mutation_lock'] : ['mutation_lock']),
+    (request) => repointCapability({
+      storePath: resolvedStore, profilePath: resolvedProfile, capability: request.params.id,
+      apply: request.query.apply === '1', env, root,
+    }),
+  ));
 
   app.post('/api/retry/:id', action((request) => retryCapability({
     storePath: resolvedStore, capability: request.params.id, actor: request.get('x-actor') ?? 'human',

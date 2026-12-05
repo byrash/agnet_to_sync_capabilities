@@ -38,7 +38,7 @@ test('internal gateway authenticates, forwards with host-only headers and logs t
     const app = createGatewayApp({
       storePath, internalToken: 'internal-token', upstreamUrl: 'https://upstream.example/v1',
       upstreamHeaders: { authorization: 'Bearer upstream-secret', 'x-custom': 'header' },
-      fetchImpl: impl, sleep: async () => {},
+      fetchImpl: impl, sleep: async () => {}, capturePrompts: true,
     });
     assert.equal((await request(app, '/v1/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).status, 401);
     const response = await request(app, '/v1/chat/completions', { method: 'POST', headers: auth, body: JSON.stringify(body) });
@@ -78,6 +78,7 @@ test('internal gateway retries upstream 429 and records a failed upstream call',
     assert.equal((await request(failApp, '/v1/chat/completions', { method: 'POST', headers: auth, body: JSON.stringify(body) })).status, 502);
     const calls = new StateStore(storePath).listCalls();
     assert.equal(calls.length, 2);
+    assert.equal(calls[0].user_payload, null);
     assert.equal(calls.at(-1).tokens, 0);
     assert.equal(calls.at(-1).response_hash.length, 64);
   } finally {

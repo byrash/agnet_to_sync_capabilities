@@ -24,6 +24,7 @@ function approvalTuple(cap) {
   return {
     capability: cap.id, finalSha: cap.finalSha, diffHash: cap.diffHash,
     baseSha: cap.baseSha, planVersion: cap.plan?.version,
+    kind: cap.approvalKind ?? 'create',
   };
 }
 
@@ -133,13 +134,18 @@ export function applySubmission({
 
     let pr;
     try {
-      pr = adapter.listOwnOpenPRs().find((item) => item.headRefName === branch);
+      pr = adapter.listOwnOpenPRs({ cwd: work }).find((item) => item.headRefName === branch);
       if (!pr) {
         const output = adapter.run(adapter.createDraftPR({
           branch, base, title: `${cap.subject ?? cap.id} (${cap.id})`, bodyFile,
         }).argv, { cwd: work });
         const match = output.match(/\/pull\/(\d+)/);
-        pr = { number: match ? Number(match[1]) : null, url: output.trim(), headRefName: branch, baseRefName: base };
+        if (!match) throw new Error('gh pr create did not return a PR URL');
+        pr = { number: Number(match[1]), url: output.trim(), headRefName: branch, baseRefName: base };
+      } else if (pr.number && pr.baseRefName && pr.baseRefName !== base) {
+        // Reused PRs must sit on the approved base; correct drift in-flow.
+        adapter.run(['gh', 'pr', 'edit', String(pr.number), '--base', base], { cwd: work });
+        pr = { ...pr, baseRefName: base };
       }
     } catch (error) {
       const failedState = transition(cap.state, 'PR_CREATE_FAILED', {});
@@ -176,7 +182,8 @@ export function applySubmission({
         const numbers = [];
         let cursor = cap;
         while (cursor) {
-          if (cursor.prNumber) numbers.unshift(cursor.prNumber);
+          const number = cursor.id === cap.id ? pr.number : store.data.prs[cursor.id]?.number;
+          if (number) numbers.unshift(number);
           const parent = cursor.plan?.parentCapabilities?.[0];
           cursor = parent ? all.find((item) => item.id === parent) : null;
         }
@@ -191,7 +198,9 @@ export function applySubmission({
       ? { reason: 'REVIEWERS' }
       : { headSha: cap.finalSha, recordedRemoteSha: cap.finalSha });
     store.setCapability(cap.id, {
-      state, prNumber: pr.number, prUrl: pr.url, headSha: cap.finalSha,
+      state, prNumber: pr.number, privatePrNumber: pr.number,
+      ossPrNumber: cap.ossPrNumber ?? cap.prNumber ?? null,
+      prUrl: pr.url, headSha: cap.finalSha,
       recordedRemoteSha: cap.finalSha, baseBranch: base, baseSha: cap.baseSha,
       submittedAt: new Date().toISOString(),
       ...(awaitingReviewers ? { reason: 'REVIEWERS', returnState: 'PR_CREATED', reviewers } : { reviewers }),
@@ -228,7 +237,7 @@ export function applyRepoint({
   adapter.assertWriteAllowed();
   const remote = remoteFor(profile, remoteOverride);
   const capabilities = Object.values(store.data.capabilities);
-  const plan = planRepoint({ capabilities, parentId });
+  const plan = planRepoint({ capabilities, parentId, prs: store.data.prs });
   const gates = plan.descendants;
   const published = gates.filter((gate) => gate.published);
 
@@ -285,9 +294,29 @@ export function applyRepoint({
       }
       adapter.run(['gh', 'pr', 'edit', String(store.data.prs[cap.id].number), '--base', newBase], { cwd: work });
       store.upsertPR(cap.id, { baseBranch: newBase, state: 'open', headSha: cap.finalSha });
-      const state = cap.returnState === 'AWAITING_DECISION' ? 'AWAITING_DECISION' : 'PR_CREATED';
-      store.setCapability(cap.id, { state, baseBranch: newBase }, 'host');
-      edits.push({ capability: cap.id, base: newBase });
+      // Re-derive reviewers from the rewritten diff (plan §6.3 step 10).
+      let reviewers = cap.reviewers ?? [];
+      let reviewerError = null;
+      try {
+        const changedPaths = git(work, ['diff', '--name-only', `${cap.baseSha}..${cap.finalSha}`])
+          .split('\n').filter(Boolean);
+        const owners = ownersForPaths(codeownersFor(work, cap.baseSha, profile, root), changedPaths);
+        if (!owners.length) throw new Error('no CODEOWNERS owners match the rewritten paths');
+        adapter.run(adapter.addReviewers(store.data.prs[cap.id].number, owners), { cwd: work });
+        reviewers = owners;
+      } catch (error) {
+        reviewerError = error.message;
+      }
+      const back = cap.repointReturnState
+        ?? (cap.priorState === 'AWAITING_DECISION' ? 'AWAITING_DECISION' : 'PR_CREATED');
+      const state = reviewerError && back === 'PR_CREATED' ? 'AWAITING_DECISION' : back;
+      store.setCapability(cap.id, {
+        state, baseBranch: newBase, reviewers,
+        ...(reviewerError && back === 'PR_CREATED'
+          ? { reason: 'REVIEWERS', returnState: 'PR_CREATED', findings: [{ severity: 'blocker', message: reviewerError }] }
+          : {}),
+      }, 'host');
+      edits.push({ capability: cap.id, base: newBase, reviewers, reviewerError });
     }
     store.appendAudit({ action: 'repoint-complete', parentId, pushes, edits }, 'host');
     store.save();

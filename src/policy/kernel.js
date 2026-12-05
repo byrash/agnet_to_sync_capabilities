@@ -20,8 +20,22 @@ export function isSafeRef(ref) {
 }
 
 export function globToRegExp(pattern) {
-  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*');
-  return new RegExp(`^${escaped}$`);
+  let p = String(pattern).replace(/^\//, '');
+  if (p.endsWith('/')) p = `${p}**`;
+  const noSlash = !p.includes('/');
+  let re = '';
+  for (let i = 0; i < p.length;) {
+    if (p.slice(i) === '/**') { re += '(?:/.*)?'; break; }
+    if (p.startsWith('**/', i)) { re += '(?:.*/)?'; i += 3; continue; }
+    if (p.startsWith('**', i)) { re += '.*'; i += 2; continue; }
+    const ch = p[i];
+    if (ch === '*') re += '[^/]*';
+    else if (ch === '?') re += '[^/]';
+    else re += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    i += 1;
+  }
+  if (noSlash) re = `(?:.*/)?${re}`;
+  return new RegExp(`^${re}$`);
 }
 
 export function diffTouchesProtected(changedPaths, protectedPatterns = []) {

@@ -43,6 +43,8 @@ test('prepare rewrites a descendant, requires fresh approval, then pushes with a
     });
     const profilePath = join(root, 'config/profile.json');
     writeFileSync(profilePath, JSON.stringify(profile));
+    mkdirSync(join(root, '.github'), { recursive: true });
+    writeFileSync(join(root, '.github/CODEOWNERS'), '* @alice\n');
 
     const branch = 'calm-sync/cap-abc12345';
     const bundle = join(fixture.root, 'commit.bundle');
